@@ -1,0 +1,26 @@
+{
+  "name": "fieldbook",
+  "version": "0.1.0",
+  "description": "A repository that keeps its own memory. Agents read it before working and write to it after.",
+  "type": "module",
+  "module": "src/cli.ts",
+  "bin": {
+    "fieldbook": "./src/cli.ts"
+  },
+  "files": ["src", "README.md"],
+  "keywords": ["ai", "agents", "memory", "context", "adr", "git-hooks", "claude-code", "agents-md"],
+  "license": "MIT",
+  "scripts": {
+    "dev": "bun run src/cli.ts",
+    "test": "bun test",
+    "build": "bun build ./src/cli.ts --compile --minify --outfile dist/fieldbook",
+    "build:all": "bun run scripts/build-all.ts"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "typescript": "^7.0.2"
+  }
+}

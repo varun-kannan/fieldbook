@@ -1,0 +1,118 @@
+/** Hook installation.
+ *
+ *  Hooks call the binary by absolute path, never through a package
+ *  runner. That cost lands on every single commit, and a commit that
+ *  waits on package resolution or a network round-trip is a hook people
+ *  remove. An existing hook is wrapped, not replaced. */
+import { join } from "node:path";
+import { mkdir, chmod, stat } from "node:fs/promises";
+import { git } from "../util/sh.ts";
+import { binPath } from "../paths.ts";
+import * as blocks from "../util/blocks.ts";
+
+export const HOOKS = ["prepare-commit-msg", "post-commit"] as const;
+export type HookName = (typeof HOOKS)[number];
+
+export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged"; path: string };
+
+async function hooksDir(root: string): Promise<string> {
+  const configured = await git("-C", root, "config", "--get", "core.hooksPath");
+  const gitDir = (await git("-C", root, "rev-parse", "--git-dir")) || ".git";
+  const base = gitDir.startsWith("/") ? gitDir : join(root, gitDir);
+  return configured ? (configured.startsWith("/") ? configured : join(root, configured)) : join(base, "hooks");
+}
+
+/** The command a hook runs. Resolution order is deliberate: the installed
+ *  binary first, then anything on PATH, then bunx as a last resort. Each
+ *  fallback is slower than the one before it. */
+function script(hook: HookName, bin: string): string {
+  return [
+    `if [ -x "${bin}" ]; then`,
+    `  "${bin}" hook ${hook} "$@" || true`,
+    `elif command -v fieldbook >/dev/null 2>&1; then`,
+    `  fieldbook hook ${hook} "$@" || true`,
+    `elif command -v bunx >/dev/null 2>&1; then`,
+    `  bunx --bun fieldbook hook ${hook} "$@" || true`,
+    `fi`,
+  ].join("\n");
+}
+
+export async function install(root: string): Promise<HookResult[]> {
+  const dir = await hooksDir(root);
+  await mkdir(dir, { recursive: true });
+  const bin = binPath();
+  const out: HookResult[] = [];
+
+  for (const hook of HOOKS) {
+    const path = join(dir, hook);
+    const f = Bun.file(path);
+    const had = await f.exists();
+    const existing = had ? await f.text() : "";
+    const m = blocks.markers(`hook:${hook}`, "hash");
+
+    let base = existing;
+    if (!had || !existing.trim()) base = "#!/bin/sh\n";
+    else if (!existing.startsWith("#!")) base = `#!/bin/sh\n${existing}`;
+
+    const next = blocks.upsert(base, m, script(hook, bin));
+    if (had && next === existing) { out.push({ hook, action: "unchanged", path }); continue; }
+    await Bun.write(path, next);
+    await chmod(path, 0o755);
+    out.push({ hook, action: had ? (blocks.has(existing, m) ? "updated" : "wrapped") : "created", path });
+  }
+  return out;
+}
+
+export async function uninstall(root: string): Promise<string[]> {
+  const dir = await hooksDir(root);
+  const removed: string[] = [];
+  for (const hook of HOOKS) {
+    const path = join(dir, hook);
+    const f = Bun.file(path);
+    if (!(await f.exists())) continue;
+    const text = await f.text();
+    const m = blocks.markers(`hook:${hook}`, "hash");
+    if (!blocks.has(text, m)) continue;
+    const next = blocks.remove(text, m);
+    await Bun.write(path, next);
+    removed.push(path);
+  }
+  return removed;
+}
+
+/** Put a runnable copy of fieldbook where the hooks expect it.
+ *
+ *  This has to work even when init was invoked through `bunx`, which
+ *  leaves no persistent binary behind. */
+export async function installBinary(): Promise<{ path: string; how: string } | null> {
+  const target = binPath();
+  try {
+    await mkdir(join(target, ".."), { recursive: true });
+    const self = process.execPath;
+    const isCompiled = !/\/(bun|node)(\.exe)?$/.test(self);
+
+    if (isCompiled) {
+      const src = Bun.file(self);
+      if (await src.exists()) {
+        await Bun.write(target, src);
+        await chmod(target, 0o755);
+        return { path: target, how: "copied the running binary" };
+      }
+    }
+
+    // Running from source: write a launcher that pins this checkout.
+    const entry = Bun.fileURLToPath(new URL("../cli.ts", import.meta.url));
+    if (await Bun.file(entry).exists()) {
+      await Bun.write(target, `#!/bin/sh\nexec "${self}" run "${entry}" "$@"\n`);
+      await chmod(target, 0o755);
+      return { path: target, how: "wrote a launcher for this checkout" };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function binaryPresent(): Promise<boolean> {
+  try { return (await stat(binPath())).isFile(); } catch { return false; }
+}

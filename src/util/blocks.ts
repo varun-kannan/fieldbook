@@ -1,0 +1,44 @@
+/** Managed blocks.
+ *
+ *  Everything fieldbook writes into a file you also own lives between a
+ *  BEGIN/END marker pair. Rewrites replace only what sits between the
+ *  markers, so hand-written content around them is never clobbered. The
+ *  same mechanism is what lets a schema change in a later version
+ *  regenerate a bank section without eating your edits. */
+
+export type Marker = { begin: string; end: string };
+
+export function markers(name: string, comment: "html" | "hash" | "slash" = "html"): Marker {
+  const wrap = (s: string) =>
+    comment === "html" ? `<!-- ${s} -->` : comment === "hash" ? `# ${s}` : `// ${s}`;
+  return { begin: wrap(`BEGIN fieldbook:${name}`), end: wrap(`END fieldbook:${name}`) };
+}
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function has(text: string, m: Marker): boolean {
+  return text.includes(m.begin) && text.includes(m.end);
+}
+
+export function read(text: string, m: Marker): string | null {
+  const re = new RegExp(`${esc(m.begin)}\\r?\\n([\\s\\S]*?)\\r?\\n?${esc(m.end)}`);
+  const hit = re.exec(text);
+  return hit ? (hit[1] ?? "") : null;
+}
+
+/** Replace the block's contents, or append a fresh block when absent. */
+export function upsert(text: string, m: Marker, content: string): string {
+  const block = `${m.begin}\n${content.trim()}\n${m.end}`;
+  if (has(text, m)) {
+    const re = new RegExp(`${esc(m.begin)}[\\s\\S]*?${esc(m.end)}`);
+    return text.replace(re, block);
+  }
+  const sep = text.length === 0 ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+  return `${text}${sep}${block}\n`;
+}
+
+export function remove(text: string, m: Marker): string {
+  if (!has(text, m)) return text;
+  const re = new RegExp(`\\n*${esc(m.begin)}[\\s\\S]*?${esc(m.end)}\\n*`);
+  return text.replace(re, "\n\n").replace(/\n{3,}/g, "\n\n");
+}

@@ -1,0 +1,97 @@
+/** Store configuration. Written at init, hand-editable afterwards. */
+import type { Layout } from "./paths.ts";
+
+export type Config = {
+  version: number;
+  retention: { hot_days: number; prompt_every_days: number };
+  redaction: { enabled: boolean; entropy_warning: boolean; paths: string[] };
+  scan: { ignore: string[]; max_files: number };
+  rules: { targets: string[] };
+};
+
+export const DEFAULTS: Config = {
+  version: 1,
+  retention: { hot_days: 30, prompt_every_days: 7 },
+  redaction: { enabled: true, entropy_warning: true, paths: [] },
+  scan: {
+    ignore: [
+      "**/node_modules/**", "**/dist/**", "**/build/**", "**/.next/**", "**/out/**",
+      "**/vendor/**", "**/target/**", "**/.venv/**", "**/venv/**", "**/__pycache__/**",
+      "**/coverage/**", "**/.git/**", "**/*.min.js", "**/*.bundle.js", "**/*.d.ts",
+    ],
+    max_files: 20000,
+  },
+  rules: { targets: [] },
+};
+
+export async function load(layout: Layout): Promise<Config> {
+  const f = Bun.file(layout.config);
+  if (!(await f.exists())) return structuredClone(DEFAULTS);
+  try {
+    const raw = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML.parse(await f.text());
+    return merge(structuredClone(DEFAULTS), raw);
+  } catch {
+    return structuredClone(DEFAULTS);
+  }
+}
+
+function merge(base: Config, raw: unknown): Config {
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Record<string, unknown>;
+  const sec = <K extends keyof Config>(k: K) => (r[k] ?? {}) as Record<string, unknown>;
+  const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+  const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+  const arr = (v: unknown, d: string[]) => (Array.isArray(v) ? v.map(String) : d);
+  return {
+    version: num(r.version, base.version),
+    retention: {
+      hot_days: num(sec("retention").hot_days, base.retention.hot_days),
+      prompt_every_days: num(sec("retention").prompt_every_days, base.retention.prompt_every_days),
+    },
+    redaction: {
+      enabled: bool(sec("redaction").enabled, base.redaction.enabled),
+      entropy_warning: bool(sec("redaction").entropy_warning, base.redaction.entropy_warning),
+      paths: arr(sec("redaction").paths, base.redaction.paths),
+    },
+    scan: {
+      ignore: arr(sec("scan").ignore, base.scan.ignore),
+      max_files: num(sec("scan").max_files, base.scan.max_files),
+    },
+    rules: { targets: arr(sec("rules").targets, base.rules.targets) },
+  };
+}
+
+export function render(cfg: Config): string {
+  const glob = (xs: string[]) => (xs.length ? xs.map((x) => `\n    - "${x}"`).join("") : " []");
+  return `# fieldbook configuration
+# Hand-edit freely. Everything here is read at run time.
+version: ${cfg.version}
+
+retention:
+  # How long a full task entry stays in logs/hot/ before it is offered up
+  # for pruning. Only logs are ever pruned; the bank is permanent.
+  hot_days: ${cfg.retention.hot_days}
+  # Pruning nags at most this often. A hook that nags on every commit is
+  # a hook people delete.
+  prompt_every_days: ${cfg.retention.prompt_every_days}
+
+redaction:
+  # Runs before anything touches disk, never as cleanup afterwards.
+  enabled: ${cfg.redaction.enabled}
+  # High-entropy strings are reported, not rewritten. Entropy scoring
+  # false-positives on every hash and URL in ordinary prose, and a
+  # redactor that mangles prose is a redactor people switch off.
+  entropy_warning: ${cfg.redaction.entropy_warning}
+  # Extra paths whose diffs are never quoted in an entry.
+  paths:${glob(cfg.redaction.paths)}
+
+scan:
+  ignore:${glob(cfg.scan.ignore)}
+  max_files: ${cfg.scan.max_files}
+
+rules:
+  # Tool files that receive a stub pointing at AGENTS.md. Detected at
+  # init; add more by hand and run \`fieldbook sync\`.
+  targets:${glob(cfg.rules.targets)}
+`;
+}

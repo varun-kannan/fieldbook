@@ -1,0 +1,180 @@
+/** fieldbook prune — retire expiring entries.
+ *
+ *  Pruning is not about disk space. It is the forcing function that
+ *  pushes durable decisions into the permanent bank before the
+ *  disposable ninety percent around them dies.
+ *
+ *  The unflagged majority is retired with no interaction at all. An
+ *  active repository retires sixty entries a month, and asking a person
+ *  to review sixty routine entries reliably produces one thing: a person
+ *  who stops running prune. */
+import { unlink } from "node:fs/promises";
+import { relative } from "node:path";
+import { requireLayout, type Layout } from "../paths.ts";
+import { load } from "../config.ts";
+import * as entryMod from "../logs/entry.ts";
+import type { Entry } from "../logs/entry.ts";
+import * as digest from "../logs/digest.ts";
+import * as indexer from "../indexer.ts";
+import { heading, say, ok, warn, table, c, choose, confirm, isTTY, closePrompt } from "../util/term.ts";
+
+type Outcome = "keep" | "promote" | "digest" | "drop";
+
+export async function prune(argv: string[]): Promise<number> {
+  const layout = await requireLayout();
+  const cfg = await load(layout);
+  const dryRun = argv.includes("--dry-run") || argv.includes("-n");
+  const autoOnly = argv.includes("--auto");
+  const days = flagNumber(argv, "--days") ?? cfg.retention.hot_days;
+
+  const cutoff = Date.now() - days * 864e5;
+  const all = await entryMod.listHot(layout);
+  const expiring = all.filter((e) => {
+    const t = Date.parse(e.date || "");
+    return Number.isFinite(t) && t < cutoff;
+  });
+
+  heading("fieldbook prune");
+  if (!expiring.length) {
+    ok(`Nothing past ${days} days. ${all.length} ${all.length === 1 ? "entry" : "entries"} in hot.`);
+    return 0;
+  }
+
+  const durable = expiring.filter((e) => e.durable);
+  const routine = expiring.filter((e) => !e.durable);
+
+  table([
+    ["past " + days + " days", String(expiring.length)],
+    ["routine", `${routine.length} ${c.gray("digest automatically")}`],
+    ["flagged durable", `${durable.length} ${c.gray(durable.length ? "need a decision" : "")}`],
+  ]);
+
+  // Over-flagging guard. Agents will over-flag, and a review of forty
+  // entries is not a review.
+  let reviewable = durable;
+  if (durable.length > 5 && durable.length / expiring.length > 0.6 && isTTY() && !dryRun && !autoOnly) {
+    say("");
+    warn(`${durable.length} of ${expiring.length} came back flagged durable. That is usually over-flagging.`);
+    const back = await confirm("Treat the flagged ones as routine instead?", false);
+    if (back) reviewable = [];
+  }
+
+  if (dryRun) {
+    say("");
+    say(c.gray("Dry run. Nothing was written."));
+    for (const e of expiring) say(`  ${e.durable ? c.yellow("durable") : c.gray("routine")}  ${e.id}  ${e.title || "(untitled)"}`);
+    return 0;
+  }
+
+  const results = new Map<string, Outcome>();
+  for (const e of routine) results.set(e.id, "digest");
+  for (const e of durable) if (!reviewable.includes(e)) results.set(e.id, "digest");
+
+  if (reviewable.length && !autoOnly) {
+    if (!isTTY()) {
+      warn(`${reviewable.length} durable ${reviewable.length === 1 ? "entry needs" : "entries need"} a human decision and this is not an interactive terminal.`);
+      warn("They stay hot. Run `fieldbook prune` from a terminal, or `--auto` to retire only the routine ones.");
+      for (const e of reviewable) results.set(e.id, "keep");
+    } else {
+      say("");
+      say(c.gray(`${reviewable.length} flagged ${reviewable.length === 1 ? "entry" : "entries"} to review. Everything else is already handled.`));
+      for (const e of reviewable) results.set(e.id, await review(e));
+    }
+  } else {
+    for (const e of reviewable) results.set(e.id, "keep");
+  }
+
+  const applied = await apply(layout, expiring, results);
+  await indexer.save(layout, await indexer.build(layout));
+
+  heading("Done");
+  table([
+    ["promoted", applied.promoted.length ? c.green(applied.promoted.join(", ")) : "0"],
+    ["digested", String(applied.digested)],
+    ["dropped", String(applied.dropped)],
+    ["kept hot", String(applied.kept)],
+  ]);
+  if (applied.digestFiles.length) {
+    say("");
+    for (const f of [...new Set(applied.digestFiles)]) say(c.gray(`  ${relative(process.cwd(), f)}`));
+  }
+  closePrompt();
+  return 0;
+}
+
+async function review(e: Entry): Promise<Outcome> {
+  say("");
+  say(`${c.bold(e.title || e.id)}  ${c.gray(e.id)}`);
+  say(c.gray(`  ${(e.date || "").slice(0, 10)} · ${e.commits.join(", ") || "no commits"} · ${e.origin}`));
+  const why = digest.section(e.body, "Why");
+  const decisions = digest.section(e.body, "Decisions");
+  if (why) say(`  ${indent(why, 90)}`);
+  if (decisions) say(c.gray(`  ${indent(decisions, 140)}`));
+
+  return choose<Outcome>(
+    "What happens to it?",
+    {
+      promote: "lift the decision into the bank, then digest the rest",
+      digest: "one line in the monthly rollup, delete the entry",
+      keep: "leave it hot, reset the clock",
+      drop: "delete it with no digest line",
+    },
+    "promote",
+  );
+}
+
+function indent(s: string, max: number): string {
+  const flat = s.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+async function apply(layout: Layout, expiring: Entry[], results: Map<string, Outcome>) {
+  const digested: Record<string, string[]> = {};
+  const promoted: string[] = [];
+  const digestFiles: string[] = [];
+  let dropped = 0, kept = 0, digestedCount = 0;
+
+  for (const e of expiring) {
+    const outcome = results.get(e.id) ?? "keep";
+
+    if (outcome === "keep") {
+      // Resetting the date is what "resets the clock" means. The entry
+      // stays exactly as written, it just stops expiring today.
+      e.date = new Date().toISOString();
+      await entryMod.write(e);
+      kept += 1;
+      continue;
+    }
+
+    if (outcome === "drop") {
+      await unlink(e.path).catch(() => {});
+      dropped += 1;
+      continue;
+    }
+
+    if (outcome === "promote") {
+      const { adr, path } = await digest.promote(layout, e);
+      e.promoted_to = adr;
+      promoted.push(adr);
+      digestFiles.push(path);
+    }
+
+    const month = digest.monthOf(e);
+    (digested[month] ??= []).push(digest.digestLine(e));
+    await unlink(e.path).catch(() => {});
+    digestedCount += 1;
+  }
+
+  for (const [month, lines] of Object.entries(digested)) {
+    digestFiles.push(await digest.appendDigest(layout, month, lines));
+  }
+
+  return { promoted, digested: digestedCount, dropped, kept, digestFiles };
+}
+
+function flagNumber(argv: string[], flag: string): number | null {
+  const i = argv.indexOf(flag);
+  if (i === -1) return null;
+  const n = Number(argv[i + 1]);
+  return Number.isFinite(n) ? n : null;
+}

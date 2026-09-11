@@ -1,0 +1,102 @@
+/** Digests and promotion.
+ *
+ *  The disposable ninety percent of an entry dies. The ten percent still
+ *  true in six months moves into the permanent bank first. */
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import type { Layout } from "../paths.ts";
+import type { Entry } from "./entry.ts";
+import * as blocks from "../util/blocks.ts";
+
+export function digestLine(e: Entry): string {
+  const sha = e.commits[0] ? `\`${e.commits[0]}\` ` : "";
+  const title = e.title || firstSentence(e.body) || e.id;
+  const ptr = e.promoted_to ? ` → ${e.promoted_to}` : "";
+  const flag = e.origin === "inferred" ? " _(inferred)_" : "";
+  return `- ${sha}${title}${ptr}${flag}`;
+}
+
+function firstSentence(body: string): string {
+  const m = /^##\s+What changed\s*\n+([^\n#][^\n]*)/m.exec(body);
+  const line = (m?.[1] ?? "").trim();
+  if (!line) return "";
+  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+}
+
+export function monthOf(e: Entry): string {
+  const d = e.date ? new Date(e.date) : new Date();
+  return Number.isNaN(d.getTime()) ? new Date().toISOString().slice(0, 7) : d.toISOString().slice(0, 7);
+}
+
+/** Append digest lines to the monthly rollup, one file per month. */
+export async function appendDigest(layout: Layout, month: string, lines: string[]): Promise<string> {
+  await mkdir(layout.digest, { recursive: true });
+  const path = join(layout.digest, `${month}.md`);
+  const f = Bun.file(path);
+  const existing = (await f.exists()) ? await f.text() : `# ${month}\n\nRetired task entries. One line each, still greppable.\nFull reasoning for anything promoted lives in \`bank/04-decisions.md\`.\n`;
+  const m = blocks.markers(`digest:${month}`, "html");
+  const current = blocks.read(existing, m) ?? "";
+  const merged = [...current.split("\n").filter((l) => l.trim()), ...lines];
+  await Bun.write(path, blocks.upsert(existing, m, merged.join("\n")));
+  return path;
+}
+
+/** Lift a decision into the permanent bank.
+ *
+ *  This is the failure the whole tool exists to prevent: a decision made
+ *  in March, logged, expired in April, and rediscovered the hard way in
+ *  September by someone who saw the result and thought it was overkill. */
+export async function promote(layout: Layout, e: Entry): Promise<{ adr: string; path: string }> {
+  const path = join(layout.bank, "04-decisions.md");
+  const f = Bun.file(path);
+  const existing = (await f.exists()) ? await f.text() : `# Decisions\n\n`;
+
+  const used = [...existing.matchAll(/^###\s+ADR-(\d+)/gm)].map((m) => Number(m[1]));
+  const next = (used.length ? Math.max(...used) : 0) + 1;
+  const adr = `ADR-${String(next).padStart(3, "0")}`;
+
+  const decisions = section(e.body, "Decisions");
+  const why = section(e.body, "Why");
+  const dead = section(e.body, "Dead ends");
+  const date = (e.date || new Date().toISOString()).slice(0, 10);
+
+  const parts = [
+    `### ${adr} — ${e.title || e.id}`,
+    `**Status:** active · promoted from ${e.id}${e.commits[0] ? ` (\`${e.commits[0]}\`)` : ""} on ${date}`,
+  ];
+  if (why) parts.push(why);
+  if (decisions) parts.push(decisions);
+  if (dead) parts.push(`**Dead ends.** ${dead.replace(/\s+/g, " ").trim()}`);
+  const record = parts.join("\n\n");
+
+  const next_ = `${existing.replace(/\s*$/, "")}\n\n${record}\n`;
+  await Bun.write(path, next_);
+  return { adr, path };
+}
+
+/** Pull one `## Heading` section out of an entry body.
+ *
+ *  The leading `(?:^|\n)` matters: without it the pattern only ever
+ *  matches a heading at the very start of the body, so every section
+ *  except the first silently reads as empty. */
+export function section(body: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|\\n)##\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=\\n##\\s|$)`, "i");
+  const raw = (re.exec(body)?.[1] ?? "")
+    // Template prompts are multi-line HTML comments. Filtering line by
+    // line leaves the tail of one behind, which then ends up quoted in a
+    // permanent decision record.
+    .replace(/<!--[\s\S]*?-->/g, "");
+  return raw
+    .split("\n")
+    .filter((l) => !/^\s*_.*_\s*$/.test(l))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** An entry whose narrative sections are all empty or still TODO. */
+export function isEnriched(body: string): boolean {
+  if (body.includes("<!-- TODO:enrich -->")) return false;
+  return section(body, "Why").length > 0;
+}

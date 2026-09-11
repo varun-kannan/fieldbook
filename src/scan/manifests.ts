@@ -1,0 +1,116 @@
+/** Stack detection from manifests. Exact, and needs no model. */
+import { join } from "node:path";
+
+export type Dep = { name: string; version: string; dev: boolean };
+export type Stack = {
+  ecosystem: string;
+  manifest: string;
+  name?: string;
+  runtimeVersion?: string;
+  deps: Dep[];
+  scripts: Record<string, string>;
+};
+
+async function readJSON(path: string): Promise<Record<string, unknown> | null> {
+  const f = Bun.file(path);
+  if (!(await f.exists())) return null;
+  try { return (await f.json()) as Record<string, unknown>; } catch { return null; }
+}
+async function readText(path: string): Promise<string | null> {
+  const f = Bun.file(path);
+  return (await f.exists()) ? f.text() : null;
+}
+
+const depsFrom = (o: unknown, dev: boolean): Dep[] =>
+  o && typeof o === "object"
+    ? Object.entries(o as Record<string, string>).map(([name, version]) => ({ name, version: String(version), dev }))
+    : [];
+
+export async function detect(root: string): Promise<Stack[]> {
+  const out: Stack[] = [];
+
+  const pkg = await readJSON(join(root, "package.json"));
+  if (pkg) {
+    const engines = (pkg.engines ?? {}) as Record<string, string>;
+    out.push({
+      ecosystem: engines.bun ? "bun" : pkg.type === "module" ? "node (esm)" : "node",
+      manifest: "package.json",
+      name: typeof pkg.name === "string" ? pkg.name : undefined,
+      runtimeVersion: engines.bun ?? engines.node,
+      deps: [...depsFrom(pkg.dependencies, false), ...depsFrom(pkg.devDependencies, true)],
+      scripts: (pkg.scripts ?? {}) as Record<string, string>,
+    });
+  }
+
+  const deno = (await readJSON(join(root, "deno.json"))) ?? (await readJSON(join(root, "deno.jsonc")));
+  if (deno) out.push({ ecosystem: "deno", manifest: "deno.json", deps: depsFrom(deno.imports, false), scripts: (deno.tasks ?? {}) as Record<string, string> });
+
+  const gomod = await readText(join(root, "go.mod"));
+  if (gomod) {
+    const mod = /^module\s+(\S+)/m.exec(gomod)?.[1];
+    const ver = /^go\s+(\S+)/m.exec(gomod)?.[1];
+    const deps: Dep[] = [];
+    for (const m of gomod.matchAll(/^\s+(\S+)\s+(v\S+)/gm)) deps.push({ name: m[1] ?? "", version: m[2] ?? "", dev: false });
+    out.push({ ecosystem: "go", manifest: "go.mod", name: mod, runtimeVersion: ver, deps, scripts: {} });
+  }
+
+  const cargo = await readText(join(root, "Cargo.toml"));
+  if (cargo) {
+    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
+    const edition = /^\s*edition\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
+    const deps: Dep[] = [];
+    const block = /\[dependencies\]([\s\S]*?)(?:\n\[|$)/.exec(cargo)?.[1] ?? "";
+    for (const m of block.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]+)"|\{[^}]*version\s*=\s*"([^"]+)")/gm)) {
+      deps.push({ name: m[1] ?? "", version: m[2] ?? m[3] ?? "*", dev: false });
+    }
+    out.push({ ecosystem: "rust", manifest: "Cargo.toml", name, runtimeVersion: edition && `edition ${edition}`, deps, scripts: {} });
+  }
+
+  const pyproject = await readText(join(root, "pyproject.toml"));
+  if (pyproject) {
+    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(pyproject)?.[1];
+    const py = /requires-python\s*=\s*"([^"]+)"/.exec(pyproject)?.[1];
+    const deps: Dep[] = [];
+    const block = /dependencies\s*=\s*\[([\s\S]*?)\]/.exec(pyproject)?.[1] ?? "";
+    for (const m of block.matchAll(/"([A-Za-z0-9_.-]+)([^"]*)"/g)) deps.push({ name: m[1] ?? "", version: (m[2] ?? "").trim() || "*", dev: false });
+    out.push({ ecosystem: "python", manifest: "pyproject.toml", name, runtimeVersion: py, deps, scripts: {} });
+  } else {
+    const reqs = await readText(join(root, "requirements.txt"));
+    if (reqs) {
+      const deps = reqs.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
+        .map((l) => { const m = /^([A-Za-z0-9_.-]+)(.*)$/.exec(l); return { name: m?.[1] ?? l, version: (m?.[2] ?? "").trim() || "*", dev: false }; });
+      out.push({ ecosystem: "python", manifest: "requirements.txt", deps, scripts: {} });
+    }
+  }
+
+  const gemfile = await readText(join(root, "Gemfile"));
+  if (gemfile) {
+    const deps: Dep[] = [];
+    for (const m of gemfile.matchAll(/^\s*gem\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?/gm)) deps.push({ name: m[1] ?? "", version: m[2] ?? "*", dev: false });
+    out.push({ ecosystem: "ruby", manifest: "Gemfile", deps, scripts: {} });
+  }
+
+  for (const [file, eco] of [["pom.xml", "java (maven)"], ["build.gradle", "java (gradle)"], ["build.gradle.kts", "kotlin (gradle)"], ["composer.json", "php"], ["mix.exs", "elixir"], ["pubspec.yaml", "dart"]] as const) {
+    if (await Bun.file(join(root, file)).exists()) out.push({ ecosystem: eco, manifest: file, deps: [], scripts: {} });
+  }
+
+  return out;
+}
+
+/** Workspace roots, used later for monorepo support. Detected now so the
+ *  bank can at least say the repo is a monorepo. */
+export async function workspaces(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const pnpm = await readText(join(root, "pnpm-workspace.yaml"));
+  if (pnpm) for (const m of pnpm.matchAll(/^\s*-\s*['"]?([^'"\n]+)/gm)) found.push((m[1] ?? "").trim());
+  const pkg = await readJSON(join(root, "package.json"));
+  const ws = pkg?.workspaces;
+  if (Array.isArray(ws)) found.push(...ws.map(String));
+  else if (ws && typeof ws === "object" && Array.isArray((ws as Record<string, unknown>).packages)) {
+    found.push(...((ws as { packages: string[] }).packages).map(String));
+  }
+  const gowork = await readText(join(root, "go.work"));
+  if (gowork) for (const m of gowork.matchAll(/^\s+(\.\S+)/gm)) found.push(m[1] ?? "");
+  if (await Bun.file(join(root, "turbo.json")).exists()) found.push("(turbo)");
+  return [...new Set(found.filter(Boolean))];
+}

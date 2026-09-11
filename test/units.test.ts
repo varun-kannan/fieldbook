@@ -1,0 +1,215 @@
+import { describe, expect, test } from "bun:test";
+import * as fm from "../src/util/fm.ts";
+import * as blocks from "../src/util/blocks.ts";
+import { redact, entropy, sniff } from "../src/redact.ts";
+import { section, isEnriched, digestLine } from "../src/logs/digest.ts";
+import { newId, serializeEntry, blank } from "../src/logs/entry.ts";
+import { styleOf } from "../src/git/mine.ts";
+import { taskFromMessage } from "../src/hooks/run.ts";
+import { search, type Index } from "../src/indexer.ts";
+
+describe("frontmatter", () => {
+  test("round-trips through parse and serialize", () => {
+    const text = fm.compose({ id: "t-abc", commits: ["a1b2", "c3d4"], durable: true }, "## Why\n\nBecause.");
+    const { front, body } = fm.parse(text);
+    expect(front.id).toBe("t-abc");
+    expect(front.commits).toEqual(["a1b2", "c3d4"]);
+    expect(front.durable).toBe(true);
+    expect(body.trim()).toBe("## Why\n\nBecause.");
+  });
+
+  test("quotes values YAML would otherwise reinterpret", () => {
+    const out = fm.serialize({ title: "feat(cache): redis", other: "true", n: "12" });
+    expect(out).toContain('title: "feat(cache): redis"');
+    expect(out).toContain('other: "true"');
+    expect(out).toContain('n: "12"');
+  });
+
+  test("a body with no frontmatter is left intact", () => {
+    const { front, body } = fm.parse("# Just markdown\n");
+    expect(front).toEqual({});
+    expect(body).toBe("# Just markdown\n");
+  });
+
+  test("malformed frontmatter is flagged, not thrown", () => {
+    const { front } = fm.parse("---\n\tid: [unclosed\n---\nbody");
+    expect(front._malformed ?? front.id).toBeDefined();
+  });
+});
+
+describe("managed blocks", () => {
+  const m = blocks.markers("rules");
+
+  test("inserts, then rewrites only its own region", () => {
+    const first = blocks.upsert("# My rules\n\nHand written.\n", m, "generated v1");
+    expect(first).toContain("Hand written.");
+    const second = blocks.upsert(first, m, "generated v2");
+    expect(second).toContain("Hand written.");
+    expect(second).toContain("generated v2");
+    expect(second).not.toContain("generated v1");
+  });
+
+  test("reads its own content back", () => {
+    const text = blocks.upsert("", m, "line one\nline two");
+    expect(blocks.read(text, m)).toBe("line one\nline two");
+  });
+
+  test("removal leaves the surrounding file", () => {
+    const text = blocks.upsert("before\n", m, "managed");
+    const gone = blocks.remove(text, m);
+    expect(gone).toContain("before");
+    expect(gone).not.toContain("managed");
+  });
+});
+
+describe("redaction", () => {
+  test("replaces the value and keeps the fact of the change", () => {
+    const r = redact("key AKIAIOSFODNN7EXAMPLE in config");
+    expect(r.text).toBe("key [REDACTED:aws-key] in config");
+    expect(r.hits).toContain("aws-key");
+  });
+
+  test("catches connection strings with credentials", () => {
+    const r = redact("redis://admin:hunter2@10.0.0.4:6379/0");
+    expect(r.text).not.toContain("hunter2");
+    expect(r.hits).toContain("connection-string");
+  });
+
+  test("keeps the key name on an env assignment", () => {
+    const r = redact("DATABASE_PASSWORD=sup3rs3cretvalue");
+    expect(r.text).toBe("DATABASE_PASSWORD=[REDACTED:env]");
+  });
+
+  test("catches github tokens and private key blocks", () => {
+    expect(redact("ghp_" + "a".repeat(36)).hits).toContain("github-token");
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIkey\n-----END RSA PRIVATE KEY-----";
+    expect(redact(pem).text).toBe("[REDACTED:private-key]");
+  });
+
+  test("leaves ordinary prose untouched", () => {
+    const prose = "We moved sessions to Redis because three pods broke affinity.";
+    expect(redact(prose).text).toBe(prose);
+  });
+
+  test("entropy only ever warns, and ignores git shas", () => {
+    expect(entropy("aaaaaaaa")).toBe(0);
+    expect(entropy("a1B2c3D4e5F6")).toBeGreaterThan(3);
+    expect(sniff("commit 3f8a9c21b4e5d6f7a8b9c0d1e2f3a4b5c6d7e8f9")).toEqual([]);
+  });
+});
+
+describe("entry sections", () => {
+  const body = [
+    "## What changed", "", "Swapped the store.", "",
+    "## Why", "", "Three pods broke session affinity.", "",
+    "## Decisions", "", "- Chose Redis.", "",
+  ].join("\n");
+
+  test("reads a section that is not the first one", () => {
+    // The bug this guards: a pattern anchored with ^ and no m flag only
+    // ever matches the heading at the very start of the body.
+    expect(section(body, "Why")).toBe("Three pods broke session affinity.");
+    expect(section(body, "Decisions")).toBe("- Chose Redis.");
+  });
+
+  test("a missing section is empty, not a throw", () => {
+    expect(section(body, "Dead ends")).toBe("");
+  });
+
+  test("template comments never leak into a section", () => {
+    const withComment = "## Why\n\n<!-- multi\nline\nprompt -->\n";
+    expect(section(withComment, "Why")).toBe("");
+  });
+
+  test("enrichment means a real Why", () => {
+    expect(isEnriched(body)).toBe(true);
+    expect(isEnriched("## Why\n\n<!-- TODO:enrich -->\n")).toBe(false);
+    expect(isEnriched("## What changed\n\nstuff\n")).toBe(false);
+  });
+});
+
+describe("task ids", () => {
+  test("are unique across many draws", () => {
+    const ids = new Set(Array.from({ length: 2000 }, () => newId()));
+    expect(ids.size).toBe(2000);
+  });
+
+  test("exclude the characters people misread (l, o, 0, 1)", () => {
+    for (let i = 0; i < 200; i++) expect(newId()).toMatch(/^t-[a-kmnp-z2-9]{6}$/);
+  });
+});
+
+describe("commit trailer", () => {
+  test("is found anywhere in the message", () => {
+    expect(taskFromMessage("feat: thing\n\nFieldbook-Task: t-abc123\n")).toBe("t-abc123");
+    expect(taskFromMessage("feat: thing\n\nCo-Authored-By: X\nFieldbook-Task: t-zz9999\n")).toBe("t-zz9999");
+  });
+
+  test("is absent when it is absent", () => {
+    expect(taskFromMessage("feat: thing")).toBeNull();
+    expect(taskFromMessage("mentions Fieldbook-Task inline but not as a trailer")).toBeNull();
+  });
+});
+
+describe("commit style detection", () => {
+  test("recognises conventional commits", () => {
+    const s = styleOf(["feat: a", "fix(api): b", "chore: c", "feat!: d"]);
+    expect(s.conventional).toBe(true);
+    expect(s.prefixes[0]?.prefix).toBe("feat");
+  });
+
+  test("does not claim a convention that is not there", () => {
+    expect(styleOf(["did a thing", "another thing", "more"]).conventional).toBe(false);
+  });
+});
+
+describe("digest lines", () => {
+  test("carry the sha, the title and any promotion pointer", () => {
+    const e = { ...blank("t-abc123"), path: "", commits: ["a3f9c21"], title: "Redis session cache", promoted_to: "ADR-014" };
+    expect(digestLine(e as never)).toBe("- `a3f9c21` Redis session cache → ADR-014");
+  });
+
+  test("mark inferred entries as such", () => {
+    const e = { ...blank("t-def456"), path: "", commits: [], title: "something", origin: "inferred" as const };
+    expect(digestLine(e as never)).toContain("_(inferred)_");
+  });
+});
+
+describe("search ranking", () => {
+  const index: Index = {
+    builtAt: new Date().toISOString(),
+    docs: [
+      { path: "bank/04-decisions.md", kind: "bank", title: "Decisions", text: "### ADR-001 Redis for session cache\nIn-process rejected." },
+      { path: "logs/hot/a.md", kind: "hot", id: "t-a", title: "unrelated", text: "mentions redis once", date: new Date().toISOString() },
+      { path: "logs/hot/b.md", kind: "hot", id: "t-b", title: "nothing", text: "about queues" },
+    ],
+  };
+
+  test("the curated bank outranks a log that merely mentions the term", () => {
+    const hits = search(index, "redis session");
+    expect(hits[0]?.doc.kind).toBe("bank");
+  });
+
+  test("returns nothing for a term nobody used", () => {
+    expect(search(index, "kubernetes")).toEqual([]);
+  });
+
+  test("excerpts the matching lines", () => {
+    const hits = search(index, "redis");
+    expect(hits[0]?.lines.length).toBeGreaterThan(0);
+  });
+});
+
+describe("entry serialization", () => {
+  test("orders keys so machine rewrites produce small diffs", () => {
+    const text = serializeEntry({ ...blank("t-abc123"), durable: true, title: "x" });
+    const keys = text.split("---")[1]!.trim().split("\n").map((l) => l.split(":")[0]);
+    expect(keys.indexOf("id")).toBe(0);
+    expect(keys.indexOf("commits")).toBeLessThan(keys.indexOf("durable"));
+  });
+
+  test("omits closed until it is true", () => {
+    expect(serializeEntry(blank("t-abc123"))).not.toContain("closed:");
+    expect(serializeEntry({ ...blank("t-abc123"), closed: true })).toContain("closed: true");
+  });
+});

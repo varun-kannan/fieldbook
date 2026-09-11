@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+
+# Generated, derivable from the markdown, rebuilt on demand.
+# Never commit this: it would conflict on every merge, which is
+# exactly what one-file-per-task exists to prevent.
+.fieldbook/index.json
+.fieldbook/.state.json

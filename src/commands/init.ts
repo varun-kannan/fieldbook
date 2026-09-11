@@ -1,0 +1,188 @@
+/** fieldbook init — interview, scan, confirm, write.
+ *
+ *  The confirmation gate is the deliberate stop in an otherwise automatic
+ *  pipeline. It is what keeps the tool honest about the difference
+ *  between what it inferred from your code and what you actually told it. */
+import { basename, join, relative } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { layoutFor, findRoot, binPath } from "../paths.ts";
+import { DEFAULTS, render as renderConfig, type Config } from "../config.ts";
+import * as scan from "../scan/index.ts";
+import * as miner from "../git/mine.ts";
+import * as bank from "../bank/write.ts";
+import * as rules from "../rules/inject.ts";
+import * as hooks from "../hooks/install.ts";
+import * as indexer from "../indexer.ts";
+import * as entryMod from "../logs/entry.ts";
+import { ask, confirm, heading, ok, say, step, table, warn, die, c, isTTY, closePrompt } from "../util/term.ts";
+
+export async function init(argv: string[]): Promise<number> {
+  const force = argv.includes("--force");
+  const yes = argv.includes("--yes") || argv.includes("-y");
+  const allTools = argv.includes("--all-tools");
+
+  const root = await findRoot();
+  if (!root) die("Not inside a git repository. Run `git init` first, or cd into your project.");
+  const layout = layoutFor(root);
+
+  if ((await Bun.file(layout.config).exists()) && !force) {
+    die(`A fieldbook store already exists at ${relative(process.cwd(), layout.store) || layout.store}. Use \`fieldbook sync\` to refresh it, or --force to redo init.`);
+  }
+
+  const projectName = basename(root);
+  heading(`fieldbook init · ${projectName}`);
+
+  // ---- 1. scan first, so the interview can be sized and informed -----
+  step("Scanning the repository…");
+  const cfg: Config = structuredClone(DEFAULTS);
+  const s = await scan.run(root, cfg);
+  const size = scan.sizeOf(s);
+  ok(`${s.fileCount} files · ${s.graph.modules.length} modules · ${Object.keys(s.graph.languages).length} languages`);
+
+  step("Mining git history…");
+  const mined = await miner.mine(root);
+  ok(mined.commits ? `${mined.commits} commits in the last 12 months · ${mined.authors.length} authors` : "No commit history yet");
+
+  // ---- 2. interview ------------------------------------------------
+  const iv = yes || !isTTY() ? bank.EMPTY_INTERVIEW : await interview(size, s);
+
+  // ---- 3. draft + confirmation gate --------------------------------
+  heading("What fieldbook inferred");
+  summarize(s, mined);
+
+  if (!yes && isTTY()) {
+    const good = await confirm("\nIs this right?", true);
+    if (!good) {
+      say("");
+      warn("Nothing has been written. Correct the bank after init by editing");
+      warn("`.fieldbook/bank/*.md` outside the generated blocks, then run `fieldbook sync`.");
+      const proceed = await confirm("Write the store anyway so you can edit it?", true);
+      if (!proceed) { closePrompt(); return 1; }
+    }
+  }
+
+  // ---- 4. write ----------------------------------------------------
+  step("Writing the store…");
+  await mkdir(layout.hot, { recursive: true });
+  await mkdir(layout.digest, { recursive: true });
+  await Bun.write(layout.config, renderConfig(cfg));
+  await Bun.write(join(layout.hot, ".gitkeep"), "");
+  await Bun.write(join(layout.digest, ".gitkeep"), "");
+  const written = await bank.writeBank(layout, s, mined, iv, projectName);
+  ok(`${written.length} bank files written`);
+
+  // ---- 5. rules ----------------------------------------------------
+  const detected = allTools ? rules.TARGETS : await rules.detect(root);
+  const injected = await rules.inject(root, detected);
+  cfg.rules.targets = detected.map((t) => t.file);
+  await Bun.write(layout.config, renderConfig(cfg));
+
+  heading("Rules");
+  if (detected.length === 0) {
+    table([["AGENTS.md", c.green("written")]]);
+    say(c.gray("  No other agent tools detected. Use --all-tools to write every stub anyway."));
+  } else {
+    table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow(`skipped · ${r.note ?? ""}`) : c.green(r.action)]));
+  }
+
+  // ---- 6. hooks ----------------------------------------------------
+  const bin = await hooks.installBinary();
+  const hookResults = await hooks.install(root);
+  heading("Hooks");
+  table(hookResults.map((h) => [h.hook, c.green(h.action)]));
+  if (bin) say(c.gray(`  binary · ${bin.path} (${bin.how})`));
+  else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, then bunx.`);
+
+  // ---- 7. gitignore + index ---------------------------------------
+  await ensureGitignore(root);
+  await indexer.save(layout, await indexer.build(layout));
+
+  // ---- 8. what is missing -----------------------------------------
+  const todos = await countTodos(layout);
+  heading("Done");
+  table([
+    ["store", relative(process.cwd(), layout.store) || layout.store],
+    ["bank", `${written.length} files`],
+    ["rules", injected.filter((r) => r.action !== "skipped").map((r) => r.file).join(", ")],
+    ["hooks", hookResults.map((h) => h.hook).join(", ")],
+  ]);
+
+  say("");
+  if (todos > 0) {
+    say(`${c.yellow("!")} ${todos} sections still need narrative. They are marked ${c.gray("<!-- TODO:enrich -->")}.`);
+    say(`  An agent session will fill them in, or edit them by hand. The stack,`);
+    say(`  module map and conventions above them are already exact.`);
+  }
+  say(`${c.cyan("›")} Next: commit ${c.bold(".fieldbook/")} if you want the memory shared with your team.`);
+  say(`  Then make a change and run ${c.bold("fieldbook log --new")} to write your first entry.`);
+  closePrompt();
+  return 0;
+}
+
+/** Five questions on a small repo, more on a large one. Every one is
+ *  skippable: a question people cannot skip is a question people answer
+ *  badly. */
+async function interview(size: "small" | "large", s: scan.Scan): Promise<bank.Interview> {
+  heading("Interview");
+  say(c.gray("This is the part no scanner can do. Everything here is optional;"));
+  say(c.gray("press Enter to skip any question. It takes about two minutes."));
+
+  const iv = { ...bank.EMPTY_INTERVIEW };
+  iv.what = await ask("What is this project?", "Two sentences. What it does, and for what.");
+  iv.who = await ask("Who uses it?", "Internal service, public API, CLI, library, a specific team.");
+  iv.breaks = await ask("What does a newcomer break first?", "The thing you always end up explaining.");
+  iv.strange = await ask("What here is deliberately strange?", "Something that looks wrong and is not. Include the reason.");
+  iv.dontTouch = await ask("What should nobody touch without asking?", "The highest-value answer in this interview. An agent will read it before every change.");
+
+  if (size === "large") {
+    const top = s.graph.modules.slice(0, 5).map((m) => m.name).join(", ");
+    iv.services = await ask("What are the main services or packages, and what does each own?", top ? `Detected: ${top}` : undefined);
+    iv.boundaries = await ask("What crosses the boundaries between them?", "Events, shared database, HTTP, a queue. And what must never cross.");
+    iv.deploy = await ask("How does this get deployed, and what breaks in production?", "Pods, lambdas, a single box. Anything with a deployment-shaped failure mode.");
+  }
+  return iv;
+}
+
+function summarize(s: scan.Scan, mined: miner.Mined) {
+  const langs = Object.entries(s.graph.languages).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const rows: [string, string][] = [];
+  if (s.stacks.length) rows.push(["stack", s.stacks.map((x) => `${x.ecosystem}${x.runtimeVersion ? ` ${x.runtimeVersion}` : ""}`).join(", ")]);
+  if (langs.length) rows.push(["languages", langs.map(([l, n]) => `${l} (${n})`).join(", ")]);
+  if (s.graph.modules.length) rows.push(["modules", s.graph.modules.slice(0, 8).map((m) => `${m.name}`).join(", ")]);
+  if (s.graph.entrypoints.length) rows.push(["entry points", s.graph.entrypoints.slice(0, 5).join(", ")]);
+  if (s.conventions.length) rows.push(["conventions", s.conventions.map((x) => x.tool).join(", ")]);
+  if (s.workspaces.length) rows.push(["workspaces", s.workspaces.join(", ")]);
+  if (mined.churn.length) rows.push(["most churn", mined.churn.slice(0, 4).map((x) => `${x.path} (${x.commits})`).join(", ")]);
+  if (mined.owners.length) rows.push(["owners", mined.owners.slice(0, 3).map((o) => `${o.path}: ${o.author}`).join(", ")]);
+  if (mined.messageStyle.conventional) rows.push(["commits", "conventional commits"]);
+  if (s.graph.envVars.length) rows.push(["env vars", `${s.graph.envVars.length} referenced`]);
+  table(rows);
+}
+
+async function ensureGitignore(root: string) {
+  const path = join(root, ".gitignore");
+  const f = Bun.file(path);
+  const existing = (await f.exists()) ? await f.text() : "";
+  if (existing.includes(".fieldbook/index.json")) return;
+  const add = [
+    "",
+    "# fieldbook: generated, derivable from the markdown, rebuilt on demand.",
+    "# Committing it would conflict on every merge.",
+    ".fieldbook/index.json",
+    ".fieldbook/.state.json",
+    "",
+  ].join("\n");
+  await Bun.write(path, existing.replace(/\s*$/, "") + add);
+}
+
+async function countTodos(layout: ReturnType<typeof layoutFor>): Promise<number> {
+  let n = 0;
+  for (const f of bank.FILES) {
+    const p = join(layout.bank, f);
+    if (!(await Bun.file(p).exists())) continue;
+    n += (await Bun.file(p).text()).split("<!-- TODO:enrich -->").length - 1;
+  }
+  return n;
+}
+
+export { entryMod };

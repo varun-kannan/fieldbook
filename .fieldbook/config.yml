@@ -1,0 +1,45 @@
+# fieldbook configuration
+# Hand-edit freely. Everything here is read at run time.
+version: 1
+
+retention:
+  # How long a full task entry stays in logs/hot/ before it is offered up
+  # for pruning. Only logs are ever pruned; the bank is permanent.
+  hot_days: 30
+  # Pruning nags at most this often. A hook that nags on every commit is
+  # a hook people delete.
+  prompt_every_days: 7
+
+redaction:
+  # Runs before anything touches disk, never as cleanup afterwards.
+  enabled: true
+  # High-entropy strings are reported, not rewritten. Entropy scoring
+  # false-positives on every hash and URL in ordinary prose, and a
+  # redactor that mangles prose is a redactor people switch off.
+  entropy_warning: true
+  # Extra paths whose diffs are never quoted in an entry.
+  paths: []
+
+scan:
+  ignore:
+    - "**/node_modules/**"
+    - "**/dist/**"
+    - "**/build/**"
+    - "**/.next/**"
+    - "**/out/**"
+    - "**/vendor/**"
+    - "**/target/**"
+    - "**/.venv/**"
+    - "**/venv/**"
+    - "**/__pycache__/**"
+    - "**/coverage/**"
+    - "**/.git/**"
+    - "**/*.min.js"
+    - "**/*.bundle.js"
+    - "**/*.d.ts"
+  max_files: 20000
+
+rules:
+  # Tool files that receive a stub pointing at AGENTS.md. Detected at
+  # init; add more by hand and run `fieldbook sync`.
+  targets: []

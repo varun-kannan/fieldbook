@@ -262,3 +262,42 @@ describe("reading it back", () => {
     expect(await Bun.file(join(repo, ".fieldbook", "config.yml")).exists()).toBe(true);
   });
 });
+
+describe("sync never eats what you wrote", () => {
+  test("interview answers and hand edits survive a resync", async () => {
+    // The regression this guards: curated prose written inside a
+    // generated block is silently overwritten the first time anyone
+    // runs sync, which is the exact failure managed blocks exist to
+    // prevent.
+    const overview = join(repo, ".fieldbook", "bank", "00-overview.md");
+    const glossary = join(repo, ".fieldbook", "bank", "05-glossary.md");
+
+    const before = await Bun.file(overview).text();
+    // Edit the curated area, the way a person or an enriching agent would.
+    await Bun.write(overview, before.replace(
+      /## Before you change anything\n\n<!-- TODO:enrich -->\n_[^\n]*_/,
+      "## Before you change anything\n\n**Do not touch:** the retry queue ordering guarantee.",
+    ));
+    expect(await Bun.file(overview).text()).toContain("retry queue ordering guarantee");
+    await Bun.write(glossary, "# Glossary\n\n**Settlement window.** Not the banking sense.\n");
+
+    await fb("sync");
+
+    expect(await Bun.file(overview).text()).toContain("the retry queue ordering guarantee");
+    expect(await Bun.file(glossary).text()).toContain("Not the banking sense.");
+  });
+
+  test("an edit inside a generated block is replaced, as documented", async () => {
+    const stack = join(repo, ".fieldbook", "bank", "02-stack.md");
+    await Bun.write(stack, (await Bun.file(stack).text()).replace("### ", "### EDITED "));
+    await fb("sync");
+    expect(await Bun.file(stack).text()).not.toContain("EDITED");
+  });
+
+  test("generated facts still refresh when the code changes", async () => {
+    await mkdir(join(repo, "src", "billing"), { recursive: true });
+    await Bun.write(join(repo, "src", "billing", "invoice.js"), "import '../store.js'\nexport const invoice = 1\n");
+    await fb("sync");
+    expect(await Bun.file(join(repo, ".fieldbook", "bank", "01-architecture.md")).text()).toContain("src/billing");
+  });
+});

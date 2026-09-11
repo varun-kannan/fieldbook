@@ -38,8 +38,19 @@ async function put(path: string, name: string, generated: string, scaffold: stri
   await Bun.write(path, blocks.upsert(existing, gen(name), generated));
 }
 
+/** Write the bank.
+ *
+ *  `seed` is the whole distinction between init and sync. Interview
+ *  answers and anything else a person writes are CURATED: they are
+ *  written once, outside the generated block, and never regenerated.
+ *  Only scan-derived facts live inside the block sync rewrites.
+ *
+ *  Putting curated prose inside a generated block would mean `sync` ate
+ *  your words, which is exactly the failure managed blocks exist to
+ *  prevent. */
 export async function writeBank(
   layout: Layout, scan: Scan, mined: Mined, iv: Interview, projectName: string,
+  opts: { seed?: boolean } = {},
 ): Promise<string[]> {
   await mkdir(layout.bank, { recursive: true });
   const written: string[] = [];
@@ -49,17 +60,27 @@ export async function writeBank(
     written.push(p);
   };
 
-  await w("00-overview.md", "overview", overview(scan, mined, iv, projectName), scaffoldOverview(projectName));
-  await w("01-architecture.md", "architecture", architecture(scan, mined, iv), scaffoldOf("Architecture", "How the pieces fit together, and why they are divided this way."));
-  await w("02-stack.md", "stack", stack(scan), scaffoldOf("Stack", "Languages, frameworks, versions and infrastructure."));
-  await w("03-conventions.md", "conventions", conventionsDoc(scan, mined), scaffoldOf("Conventions", "How code is written here. The tools below are the source of truth; this file records what they enforce and what they do not."));
+  await w("00-overview.md", "overview", overview(scan, mined, projectName), seedOverview(projectName, iv, opts.seed ?? false));
+  await w("01-architecture.md", "architecture", architecture(scan, mined), seedArchitecture(iv, opts.seed ?? false));
+  await w("02-stack.md", "stack", stack(scan), scaffoldOf("Stack", "Languages, frameworks, versions and infrastructure. Generated; edit the manifests instead."));
+  await w("03-conventions.md", "conventions", conventionsDoc(scan, mined), scaffoldOf("Conventions", "How code is written here. The tools below are the source of truth; this file only records which ones govern the repo."));
   await w("04-decisions.md", "decisions-header", decisionsHeader(), scaffoldDecisions());
-  await w("05-glossary.md", "glossary", glossary(iv), scaffoldOf("Glossary", "Domain terms that mean something specific in this codebase."));
-  await w("06-gotchas.md", "gotchas", gotchas(iv, mined), scaffoldOf("Gotchas", "Landmines. Things that look wrong and are not, and things that look fine and are not."));
+
+  // Fully curated: seeded once, then left alone forever.
+  if (opts.seed) {
+    await writeOnce(join(layout.bank, "05-glossary.md"), seedGlossary(iv));
+    await writeOnce(join(layout.bank, "06-gotchas.md"), seedGotchas(iv, mined));
+  }
+  written.push(join(layout.bank, "05-glossary.md"), join(layout.bank, "06-gotchas.md"));
 
   await Bun.write(join(layout.bank, "flow.mmd"), flowchart(scan));
   written.push(join(layout.bank, "flow.mmd"));
   return written;
+}
+
+async function writeOnce(path: string, content: string) {
+  if (await Bun.file(path).exists()) return;
+  await Bun.write(path, content);
 }
 
 /* ---------------------------------------------------------------- */
@@ -67,38 +88,50 @@ export async function writeBank(
 function scaffoldOf(title: string, lede: string) {
   return `# ${title}\n\n${lede}\n\n`;
 }
-function scaffoldOverview(name: string) {
-  return `# ${name}\n\nThis file is imported into your agent rules, so it is the one page every\nagent session reads before touching code. Keep it short enough to stay read.\n\n`;
+
+function seedOverview(name: string, iv: Interview, seed: boolean) {
+  const head = `# ${name}\n\nThis file is imported into your agent rules, so it is the one page every\nagent session reads before touching code. Keep it short enough to stay read.\n\n`;
+  if (!seed) return head;
+  return `${head}## What this is\n\n${orTodo(iv.what, "Two sentences: what this does, and for what.")}\n\n## Who uses it\n\n${orTodo(iv.who, "Internal service, public API, CLI, library.")}\n\n## Before you change anything\n\n${iv.dontTouch.trim() ? `**Do not touch:** ${iv.dontTouch.trim()}` : `${TODO}\n_What should nobody touch without asking? This is the highest-value line in the bank._`}\n\n${iv.breaks.trim() ? `**What newcomers break first:** ${iv.breaks.trim()}\n\n` : ""}`;
+}
+
+function seedArchitecture(iv: Interview, seed: boolean) {
+  const head = `# Architecture\n\nHow the pieces fit together, and why they are divided this way.\n\n`;
+  if (!seed) return head;
+  return `${head}## How the pieces fit\n\n${orTodo(iv.boundaries || iv.services, "The table below is structure. This is intent: what crosses the boundaries, and what must never.")}\n\n`;
+}
+
+function seedGlossary(iv: Interview) {
+  return `# Glossary\n\nDomain terms that mean something specific in this codebase. An agent that\nguesses these guesses wrong.\n\n${iv.strange.trim() ? `## Terms that mean something specific here\n\n${iv.strange.trim()}\n` : `${TODO}\n`}`;
+}
+
+function seedGotchas(iv: Interview, mined: Mined) {
+  const lines: string[] = [`# Gotchas`, ``, `Landmines. Things that look wrong and are not, and things that look fine`, `and are not.`, ``];
+  if (iv.breaks.trim()) lines.push(`## What newcomers break first`, ``, iv.breaks.trim(), ``);
+  if (iv.dontTouch.trim()) lines.push(`## Do not touch`, ``, iv.dontTouch.trim(), ``);
+  if (iv.deploy.trim()) lines.push(`## Deployment`, ``, iv.deploy.trim(), ``);
+  const churny = mined.churn[0];
+  if (churny && churny.commits > 20) {
+    lines.push(`## Churn`, ``, `\`${churny.path}\` has ${churny.commits} commits in the last year, more than`, `anywhere else. High churn is either the heart of the product or an area`, `that keeps being got wrong. Worth knowing which.`, ``);
+  }
+  if (lines.length <= 5) lines.push(TODO, ``);
+  return lines.join("\n");
 }
 function scaffoldDecisions() {
   return `# Decisions\n\nArchitecture decision records. Entries arrive here two ways: written by\nhand, or promoted out of an expiring task log. Promotion is the point of\nthe retention system.\n\n`;
 }
 
-function overview(scan: Scan, mined: Mined, iv: Interview, name: string): string {
+function overview(scan: Scan, mined: Mined, name: string): string {
   const langs = Object.entries(scan.graph.languages)
     .filter(([l]) => !["Markdown", "YAML"].includes(l))
     .sort((a, b) => b[1] - a[1]).slice(0, 4).map(([l]) => l).join(", ");
   const mods = scan.graph.modules.slice(0, 6).map((m) => `\`${m.name}\``).join(", ");
 
-  return `## What this is
-
-${orTodo(iv.what, "Describe the project in two sentences. Run `fieldbook sync` after editing.")}
-
-## Who uses it
-
-${orTodo(iv.who, "The audience. Internal service, public API, CLI, library.")}
-
-## Shape of the code
+  return `## Shape of the code
 
 ${langs ? `Mostly ${langs}.` : ""} ${scan.fileCount} files scanned${mods ? `, organised into ${mods}` : ""}.
 ${mined.commits ? `${mined.commits} commits in the last 12 months.` : "No commit history mined yet."}
 Full module map in \`01-architecture.md\`.
-
-## Before you change anything
-
-${iv.dontTouch.trim() ? `**Do not touch:** ${iv.dontTouch.trim()}` : `${TODO}\n_What should nobody touch without asking? This is the highest-value line in the bank._`}
-
-${iv.breaks.trim() ? `**What newcomers break first:** ${iv.breaks.trim()}` : ""}
 
 ## How to record your work
 
@@ -122,7 +155,7 @@ reasoning into this bank before the entry expires.
 If anything you learn contradicts this bank, update the bank.`;
 }
 
-function architecture(scan: Scan, mined: Mined, iv: Interview): string {
+function architecture(scan: Scan, mined: Mined): string {
   const rows = scan.graph.modules.slice(0, 20).map((m) => {
     const deps = m.dependsOn.length ? m.dependsOn.map((d) => `\`${d}\``).join(", ") : "—";
     const churn = mined.churn.find((c) => c.path === m.name)?.commits ?? 0;
@@ -145,10 +178,6 @@ ${hot ? `**Where the work happens:** ${hot}. Churn is the honest signal for whic
 ${owners ? `## Who to ask\n\n| Area | Most commits | Share |\n|---|---|---:|\n${owners}` : ""}
 
 ${scan.workspaces.length ? `## Workspaces\n\nThis is a monorepo: ${scan.workspaces.map((w) => `\`${w}\``).join(", ")}.\nv1 keeps one bank at the repository root. Per-package banks are a later change.` : ""}
-
-## How the pieces fit
-
-${orTodo(iv.boundaries, "Describe the boundaries between modules and what crosses them. The table above is structure; this is intent.")}
 
 ${scan.graph.envVars.length ? `## Environment\n\n${bullets(scan.graph.envVars.slice(0, 30).map((v) => `\`${v}\``))}` : ""}`;
 }
@@ -205,25 +234,6 @@ came from a task log, a pointer back to the task it was promoted from.
 Format: \`### ADR-NNN — title\`, then status, then the decision and what
 was rejected. Do not delete records. Supersede them with a new one and
 mark the old one superseded.`;
-}
-
-function glossary(iv: Interview): string {
-  return iv.strange.trim()
-    ? `## Terms that mean something specific here\n\n${iv.strange.trim()}`
-    : `${TODO}\n_Domain terms whose meaning here differs from their meaning elsewhere. An agent that guesses these guesses wrong._`;
-}
-
-function gotchas(iv: Interview, mined: Mined): string {
-  const lines: string[] = [];
-  if (iv.breaks.trim()) lines.push(`### What newcomers break first\n\n${iv.breaks.trim()}`);
-  if (iv.dontTouch.trim()) lines.push(`### Do not touch\n\n${iv.dontTouch.trim()}`);
-  if (iv.deploy.trim()) lines.push(`### Deployment\n\n${iv.deploy.trim()}`);
-  if (!lines.length) lines.push(`${TODO}\n_Things that look wrong but are deliberate, and things that look fine but are not._`);
-  const churny = mined.churn[0];
-  if (churny && churny.commits > 20) {
-    lines.push(`### Churn\n\n\`${churny.path}\` has ${churny.commits} commits in the last year, more than\nanywhere else. High churn is either the heart of the product or an area\nthat keeps being got wrong. Worth knowing which.`);
-  }
-  return lines.join("\n\n");
 }
 
 function flowchart(scan: Scan): string {

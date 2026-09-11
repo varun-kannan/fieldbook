@@ -68,7 +68,7 @@ export async function init(argv: string[]): Promise<number> {
   await Bun.write(layout.config, renderConfig(cfg));
   await Bun.write(join(layout.hot, ".gitkeep"), "");
   await Bun.write(join(layout.digest, ".gitkeep"), "");
-  const written = await bank.writeBank(layout, s, mined, iv, projectName);
+  const written = await bank.writeBank(layout, s, mined, iv, projectName, { seed: true });
   ok(`${written.length} bank files written`);
 
   // ---- 5. rules ----------------------------------------------------

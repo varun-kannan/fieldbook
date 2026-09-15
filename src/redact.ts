@@ -72,7 +72,7 @@ export function sniff(text: string): string[] {
     if (BORING.test(tok)) continue;
     if (/^[A-Za-z_-]+$/.test(tok)) continue;
     if (!/[0-9]/.test(tok) || !/[A-Za-z]/.test(tok)) continue;
-    if (entropy(tok) > 4.2) out.add(tok.length > 48 ? `${tok.slice(0, 45)}…` : tok);
+    if (entropy(tok) > 4.2) out.add(tok.length > 48 ? `${tok.slice(0, 45)}...` : tok);
     if (out.size >= 8) break;
   }
   return [...out];

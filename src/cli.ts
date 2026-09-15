@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** fieldbook — a repository that keeps its own memory. */
+/** fieldbook: a repository that keeps its own memory. */
 import { init } from "./commands/init.ts";
 import { sync } from "./commands/sync.ts";
 import { log } from "./commands/log.ts";
@@ -15,7 +15,7 @@ import { c, say, closePrompt, warn } from "./util/term.ts";
 
 const VERSION = "0.1.0";
 
-const HELP = `${c.bold("fieldbook")} ${c.gray(VERSION)} — a repository that keeps its own memory
+const HELP = `${c.bold("fieldbook")} ${c.gray(VERSION)} - a repository that keeps its own memory
 
 ${c.bold("USAGE")}
   fieldbook <command> [options]
@@ -29,7 +29,7 @@ ${c.bold("SETUP")}
   doctor          Find drift and offer repairs        --fix
 
 ${c.bold("EVERY DAY")}
-  log --new       Start a task entry          --title "…"  --durable  --print
+  log --new       Start a task entry          --title "..."  --durable  --print
   log --close     Finish the open task on this branch
   search <query>  Query the bank and the logs          --json  --limit N
   pending         List entries still missing a narrative      --json

@@ -1,4 +1,4 @@
-/** fieldbook promote <id> — lift one entry's decision into the bank by
+/** fieldbook promote <id>: lift one entry's decision into the bank by
  *  hand, without waiting for it to expire. */
 import { requireLayout } from "../paths.ts";
 import * as entryMod from "../logs/entry.ts";

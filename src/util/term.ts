@@ -54,7 +54,7 @@ export async function ask(question: string, hint?: string): Promise<string> {
   const r = await readline();
   if (hint) console.log(`\n${c.bold(question)}\n${c.gray(hint)}`);
   else console.log(`\n${c.bold(question)}`);
-  const answer = await r.question(c.gray("  ⏎ to skip · ") + "> ");
+  const answer = await r.question(c.gray("  (Enter to skip) ") + "> ");
   return answer.trim();
 }
 

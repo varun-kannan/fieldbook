@@ -1,4 +1,4 @@
-/** fieldbook pending — what is waiting for a narrative.
+/** fieldbook pending: what is waiting for a narrative.
  *  Output is shaped for an agent to act on directly. */
 import { requireLayout } from "../paths.ts";
 import * as pendingMod from "../logs/pending.ts";

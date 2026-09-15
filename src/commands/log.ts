@@ -1,4 +1,4 @@
-/** fieldbook log — write or edit a task entry by hand.
+/** fieldbook log: write or edit a task entry by hand.
  *
  *  The agent is the primary writer and usually creates this file itself.
  *  This command exists for the times a person is doing it. */

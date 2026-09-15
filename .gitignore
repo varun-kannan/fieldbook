@@ -8,3 +8,6 @@ dist/
 # exactly what one-file-per-task exists to prevent.
 .fieldbook/index.json
 .fieldbook/.state.json
+
+# Bun compile temp files
+.*.bun-build

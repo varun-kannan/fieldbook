@@ -27,34 +27,34 @@ outside `src/logs` may delete an entry.
 
 | Module | Files | Depends on | Depended on by | Commits |
 |---|---:|---|---:|---:|
-| `src/commands` | 8 | `src`, `src/bank`, `src/git`, `src/hooks`, `src/logs`, `src/rules`, `src/scan`, `src/util` | 1 | 1 |
+| `src/commands` | 8 | `src`, `src/bank`, `src/git`, `src/hooks`, `src/logs`, `src/rules`, `src/scan`, `src/util` | 1 | 2 |
 | `src` | 5 | `src/commands`, `src/hooks`, `src/logs`, `src/util` | 3 | 1 |
-| `src/scan` | 4 | — | 1 | 1 |
-| `src/util` | 4 | — | 8 | 1 |
+| `src/scan` | 4 | - | 1 | 1 |
+| `src/util` | 4 | - | 8 | 1 |
 | `src/logs` | 3 | `src/util` | 4 | 1 |
 | `src/hooks` | 2 | `src`, `src/logs`, `src/util` | 3 | 1 |
-| `test` | 2 | `src`, `src/git`, `src/hooks`, `src/logs`, `src/util` | 0 | 1 |
+| `test` | 2 | `src`, `src/git`, `src/hooks`, `src/logs`, `src/util` | 0 | 2 |
 | `src/git` | 1 | `src/util` | 2 | 1 |
 | `src/rules` | 1 | `src/util` | 1 | 1 |
-| `src/bank` | 1 | `src/util` | 1 | 1 |
-| `scripts` | 1 | — | 0 | 1 |
+| `src/bank` | 1 | `src/util` | 1 | 2 |
+| `scripts` | 1 | - | 0 | 1 |
 
 **Entry points:** `src/cli.ts`, `src/indexer.ts`
 
-**Where the work happens:** `(root)` (1), `scripts` (1), `src/bank` (1), `src` (1), `src/commands` (1). Churn is the honest signal for which parts of this repo are actually alive.
+**Where the work happens:** `(root)` (2), `src/bank` (2), `src/commands` (2), `test` (2), `scripts` (1). Churn is the honest signal for which parts of this repo are actually alive.
 
 ## Who to ask
 
 | Area | Most commits | Share |
 |---|---|---:|
 | `(root)` | varun-kannan | 100% |
-| `scripts` | varun-kannan | 100% |
 | `src/bank` | varun-kannan | 100% |
-| `src` | varun-kannan | 100% |
 | `src/commands` | varun-kannan | 100% |
+| `test` | varun-kannan | 100% |
+| `scripts` | varun-kannan | 100% |
+| `src` | varun-kannan | 100% |
 | `src/git` | varun-kannan | 100% |
 | `src/hooks` | varun-kannan | 100% |
-| `src/logs` | varun-kannan | 100% |
 
 
 

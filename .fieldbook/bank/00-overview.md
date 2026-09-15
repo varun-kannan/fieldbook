@@ -36,7 +36,7 @@ commits are attached yet.
 ## Shape of the code
 
 Mostly TypeScript. 37 files scanned, organised into `src/commands`, `src`, `src/scan`, `src/util`, `src/logs`, `src/hooks`.
-1 commits in the last 12 months.
+3 commits in the last 12 months.
 Full module map in `01-architecture.md`.
 
 ## How to record your work

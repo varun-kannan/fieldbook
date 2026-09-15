@@ -1,4 +1,4 @@
-/** fieldbook doctor — find drift, and offer to repair it.
+/** fieldbook doctor: find drift, and offer to repair it.
  *
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
@@ -74,7 +74,7 @@ export async function doctor(argv: string[]): Promise<number> {
         });
       }
       for (const s of r.suspicious.slice(0, 2)) {
-        findings.push({ level: "info", msg: `${rel} contains a high-entropy string worth a glance: ${s.slice(0, 24)}…` });
+        findings.push({ level: "info", msg: `${rel} contains a high-entropy string worth a glance: ${s.slice(0, 24)}...` });
       }
     }
   }
@@ -163,7 +163,7 @@ function report(findings: Finding[]) {
   if (!findings.length) { ok("Everything checks out."); return; }
   for (const f of errors) say(`${c.red("✗")} ${f.msg}`);
   for (const f of warns) say(`${c.yellow("!")} ${f.msg}`);
-  for (const f of infos) say(`${c.gray("·")} ${f.msg}`);
+  for (const f of infos) say(`${c.gray("-")} ${f.msg}`);
   say("");
-  say(c.gray(`${errors.length} errors · ${warns.length} warnings · ${infos.length} notes`));
+  say(c.gray(`${errors.length} errors, ${warns.length} warnings, ${infos.length} notes`));
 }

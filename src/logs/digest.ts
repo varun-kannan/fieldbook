@@ -20,7 +20,7 @@ function firstSentence(body: string): string {
   const m = /^##\s+What changed\s*\n+([^\n#][^\n]*)/m.exec(body);
   const line = (m?.[1] ?? "").trim();
   if (!line) return "";
-  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 }
 
 export function monthOf(e: Entry): string {
@@ -61,8 +61,8 @@ export async function promote(layout: Layout, e: Entry): Promise<{ adr: string; 
   const date = (e.date || new Date().toISOString()).slice(0, 10);
 
   const parts = [
-    `### ${adr} — ${e.title || e.id}`,
-    `**Status:** active · promoted from ${e.id}${e.commits[0] ? ` (\`${e.commits[0]}\`)` : ""} on ${date}`,
+    `### ${adr}: ${e.title || e.id}`,
+    `**Status:** active, promoted from ${e.id}${e.commits[0] ? ` (\`${e.commits[0]}\`)` : ""} on ${date}`,
   ];
   if (why) parts.push(why);
   if (decisions) parts.push(decisions);

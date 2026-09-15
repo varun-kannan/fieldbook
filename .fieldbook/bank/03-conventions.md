@@ -5,7 +5,7 @@ How code is written here. The tools below are the source of truth; this file onl
 <!-- BEGIN fieldbook:generated:conventions -->
 ## Tooling
 
-- **TypeScript** via `tsconfig.json` — strict mode is on; noUncheckedIndexedAccess is on, so indexing yields `T | undefined`; target ESNext; module resolution bundler
+- **TypeScript** via `tsconfig.json`: strict mode is on; noUncheckedIndexedAccess is on, so indexing yields `T | undefined`; target ESNext; module resolution bundler
 
 These files are the source of truth. Read them rather than trusting a
 summary here, which is why this section stays a list of pointers.
@@ -16,5 +16,7 @@ No consistent commit message convention detected.
 
 Recent subjects:
 
+- `Add the project's own bank and README`
+- `Separate curated bank content from generated blocks`
 - `Initial implementation of fieldbook`
 <!-- END fieldbook:generated:conventions -->

@@ -135,7 +135,7 @@ function excerpt(text: string, terms: string[], max = 3): { n: number; text: str
     const lower = l.toLowerCase();
     if (terms.some((t) => lower.includes(t))) {
       const trimmed = l.trim();
-      if (trimmed.length > 4) out.push({ n: i + 1, text: trimmed.length > 160 ? `${trimmed.slice(0, 157)}…` : trimmed });
+      if (trimmed.length > 4) out.push({ n: i + 1, text: trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed });
     }
   }
   return out;

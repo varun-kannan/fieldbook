@@ -1,4 +1,4 @@
-/** fieldbook prune — retire expiring entries.
+/** fieldbook prune: retire expiring entries.
  *
  *  Pruning is not about disk space. It is the forcing function that
  *  pushes durable decisions into the permanent bank before the
@@ -105,7 +105,7 @@ export async function prune(argv: string[]): Promise<number> {
 async function review(e: Entry): Promise<Outcome> {
   say("");
   say(`${c.bold(e.title || e.id)}  ${c.gray(e.id)}`);
-  say(c.gray(`  ${(e.date || "").slice(0, 10)} · ${e.commits.join(", ") || "no commits"} · ${e.origin}`));
+  say(c.gray(`  ${(e.date || "").slice(0, 10)}, ${e.commits.join(", ") || "no commits"}, ${e.origin}`));
   const why = digest.section(e.body, "Why");
   const decisions = digest.section(e.body, "Decisions");
   if (why) say(`  ${indent(why, 90)}`);
@@ -125,7 +125,7 @@ async function review(e: Entry): Promise<Outcome> {
 
 function indent(s: string, max: number): string {
   const flat = s.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
 async function apply(layout: Layout, expiring: Entry[], results: Map<string, Outcome>) {

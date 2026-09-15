@@ -1,4 +1,4 @@
-/** fieldbook search — query the bank and the logs.
+/** fieldbook search: query the bank and the logs.
  *
  *  Without this the logs are write-only: the injected rules tell an agent
  *  to read the bank, and nothing else would ever reach a task entry.
@@ -29,7 +29,7 @@ export async function search(argv: string[]): Promise<number> {
     const kind = h.doc.kind === "bank" ? c.green("bank") : h.doc.kind === "hot" ? c.yellow("hot ") : c.gray("dgst");
     const flags = [h.doc.durable ? "durable" : "", h.doc.origin === "inferred" ? "inferred" : ""].filter(Boolean).join(" ");
     say("");
-    say(`${kind} ${c.bold(h.doc.title || h.doc.path)} ${c.gray(`· ${h.doc.path}${flags ? ` · ${flags}` : ""}`)}`);
+    say(`${kind} ${c.bold(h.doc.title || h.doc.path)} ${c.gray(`(${h.doc.path}${flags ? `, ${flags}` : ""})`)}`);
     for (const l of h.lines) say(`     ${c.gray(String(l.n).padStart(4))}  ${l.text}`);
   }
   return 0;

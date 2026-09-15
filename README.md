@@ -43,8 +43,8 @@ The agent has already read the bank, and before touching anything it
 surfaces this:
 
 ```
-### ADR-001 — Redis for session cache
-**Status:** active · promoted from t-5pgweh on 2026-03-03
+### ADR-001: Redis for session cache
+**Status:** active, promoted from t-5pgweh on 2026-03-03
 
 We run three pods behind a load balancer. In-process sessions broke
 whenever a request landed on a different pod than the login.

@@ -157,7 +157,7 @@ If anything you learn contradicts this bank, update the bank.`;
 
 function architecture(scan: Scan, mined: Mined): string {
   const rows = scan.graph.modules.slice(0, 20).map((m) => {
-    const deps = m.dependsOn.length ? m.dependsOn.map((d) => `\`${d}\``).join(", ") : "—";
+    const deps = m.dependsOn.length ? m.dependsOn.map((d) => `\`${d}\``).join(", ") : "-";
     const churn = mined.churn.find((c) => c.path === m.name)?.commits ?? 0;
     return `| \`${m.name}\` | ${m.files} | ${deps} | ${m.dependedOnBy} | ${churn} |`;
   }).join("\n");
@@ -202,7 +202,7 @@ ${scripts ? `| Script | Runs |\n|---|---|\n${scripts}` : ""}`;
 
 function conventionsDoc(scan: Scan, mined: Mined): string {
   const tools = scan.conventions.map((c) => {
-    const notes = c.notes.length ? ` — ${c.notes.join("; ")}` : "";
+    const notes = c.notes.length ? `: ${c.notes.join("; ")}` : "";
     return `- **${c.tool}** via \`${c.file}\`${notes}`;
   }).join("\n");
 
@@ -231,7 +231,7 @@ function decisionsHeader(): string {
   return `Records below are append-only. Each one carries a status and, where it
 came from a task log, a pointer back to the task it was promoted from.
 
-Format: \`### ADR-NNN — title\`, then status, then the decision and what
+Format: \`### ADR-NNN: title\`, then status, then the decision and what
 was rejected. Do not delete records. Supersede them with a new one and
 mark the old one superseded.`;
 }

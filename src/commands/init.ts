@@ -1,4 +1,4 @@
-/** fieldbook init — interview, scan, confirm, write.
+/** fieldbook init: interview, scan, confirm, write.
  *
  *  The confirmation gate is the deliberate stop in an otherwise automatic
  *  pipeline. It is what keeps the tool honest about the difference
@@ -30,18 +30,18 @@ export async function init(argv: string[]): Promise<number> {
   }
 
   const projectName = basename(root);
-  heading(`fieldbook init · ${projectName}`);
+  heading(`fieldbook init: ${projectName}`);
 
   // ---- 1. scan first, so the interview can be sized and informed -----
-  step("Scanning the repository…");
+  step("Scanning the repository...");
   const cfg: Config = structuredClone(DEFAULTS);
   const s = await scan.run(root, cfg);
   const size = scan.sizeOf(s);
-  ok(`${s.fileCount} files · ${s.graph.modules.length} modules · ${Object.keys(s.graph.languages).length} languages`);
+  ok(`${s.fileCount} files, ${s.graph.modules.length} modules, ${Object.keys(s.graph.languages).length} languages`);
 
-  step("Mining git history…");
+  step("Mining git history...");
   const mined = await miner.mine(root);
-  ok(mined.commits ? `${mined.commits} commits in the last 12 months · ${mined.authors.length} authors` : "No commit history yet");
+  ok(mined.commits ? `${mined.commits} commits in the last 12 months, ${mined.authors.length} authors` : "No commit history yet");
 
   // ---- 2. interview ------------------------------------------------
   const iv = yes || !isTTY() ? bank.EMPTY_INTERVIEW : await interview(size, s);
@@ -62,7 +62,7 @@ export async function init(argv: string[]): Promise<number> {
   }
 
   // ---- 4. write ----------------------------------------------------
-  step("Writing the store…");
+  step("Writing the store...");
   await mkdir(layout.hot, { recursive: true });
   await mkdir(layout.digest, { recursive: true });
   await Bun.write(layout.config, renderConfig(cfg));
@@ -82,7 +82,7 @@ export async function init(argv: string[]): Promise<number> {
     table([["AGENTS.md", c.green("written")]]);
     say(c.gray("  No other agent tools detected. Use --all-tools to write every stub anyway."));
   } else {
-    table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow(`skipped · ${r.note ?? ""}`) : c.green(r.action)]));
+    table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow(`skipped: ${r.note ?? ""}`) : c.green(r.action)]));
   }
 
   // ---- 6. hooks ----------------------------------------------------
@@ -90,7 +90,7 @@ export async function init(argv: string[]): Promise<number> {
   const hookResults = await hooks.install(root);
   heading("Hooks");
   table(hookResults.map((h) => [h.hook, c.green(h.action)]));
-  if (bin) say(c.gray(`  binary · ${bin.path} (${bin.how})`));
+  if (bin) say(c.gray(`  binary: ${bin.path} (${bin.how})`));
   else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, then bunx.`);
 
   // ---- 7. gitignore + index ---------------------------------------

@@ -23,16 +23,15 @@ async function hooksDir(root: string): Promise<string> {
 }
 
 /** The command a hook runs. Resolution order is deliberate: the installed
- *  binary first, then anything on PATH, then bunx as a last resort. Each
- *  fallback is slower than the one before it. */
+ *  binary first, then anything on PATH. There is no package-runner
+ *  fallback: the bare npm name "fieldbook" belongs to an unrelated
+ *  package, and running it on every commit would execute foreign code. */
 function script(hook: HookName, bin: string): string {
   return [
     `if [ -x "${bin}" ]; then`,
     `  "${bin}" hook ${hook} "$@" || true`,
     `elif command -v fieldbook >/dev/null 2>&1; then`,
     `  fieldbook hook ${hook} "$@" || true`,
-    `elif command -v bunx >/dev/null 2>&1; then`,
-    `  bunx --bun fieldbook hook ${hook} "$@" || true`,
     `fi`,
   ].join("\n");
 }

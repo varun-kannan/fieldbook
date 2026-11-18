@@ -91,7 +91,7 @@ export async function init(argv: string[]): Promise<number> {
   heading("Hooks");
   table(hookResults.map((h) => [h.hook, c.green(h.action)]));
   if (bin) say(c.gray(`  binary: ${bin.path} (${bin.how})`));
-  else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, then bunx.`);
+  else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, and do nothing if fieldbook is not there.`);
 
   // ---- 7. gitignore + index ---------------------------------------
   await ensureGitignore(root);

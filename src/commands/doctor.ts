@@ -110,7 +110,7 @@ export async function doctor(argv: string[]): Promise<number> {
   // --- hooks -----------------------------------------------------
   if (!(await hooks.binaryPresent())) {
     findings.push({
-      level: "warn", msg: `No binary at ${binPath()}. Hooks fall back to PATH, then bunx, which is slower on every commit.`,
+      level: "warn", msg: `No binary at ${binPath()}. Hooks fall back to PATH, and do nothing if fieldbook is not there.`,
       fix: async () => { const r = await hooks.installBinary(); return r ? `installed ${r.path}` : "could not install a binary"; },
     });
   }

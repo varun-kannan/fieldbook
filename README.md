@@ -5,7 +5,8 @@ write to it after, and it prunes itself so it never becomes the junk
 drawer nobody opens.
 
 ```bash
-bunx fieldbook init
+curl -fsSL fieldbook.dev/install | sh
+fieldbook init
 ```
 
 ---
@@ -80,8 +81,7 @@ stream; the bank is slow, curated and permanent.
 
 | Channel | Command | For |
 |---|---|---|
-| npm | `bunx fieldbook init` | Bun users, nothing to install |
-| Binary | `curl -fsSL fieldbook.dev/install \| sh` | Everyone else, no runtime needed |
+| Binary | `curl -fsSL fieldbook.dev/install \| sh` | Everyone, no runtime needed |
 
 `init` also places a binary in `~/.fieldbook/bin` so the git hooks can
 call it by absolute path. Hooks never resolve a package or touch the

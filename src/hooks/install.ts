@@ -5,7 +5,7 @@
  *  waits on package resolution or a network round-trip is a hook people
  *  remove. An existing hook is wrapped, not replaced. */
 import { join } from "node:path";
-import { mkdir, chmod, stat } from "node:fs/promises";
+import { mkdir, chmod, stat, realpath, rename, rm } from "node:fs/promises";
 import { git } from "../util/sh.ts";
 import { binPath } from "../paths.ts";
 import * as blocks from "../util/blocks.ts";
@@ -84,18 +84,27 @@ export async function uninstall(root: string): Promise<string[]> {
  *
  *  This has to work even when init was invoked through `bunx`, which
  *  leaves no persistent binary behind. */
-export async function installBinary(): Promise<{ path: string; how: string } | null> {
+export async function installBinary(self = process.execPath): Promise<{ path: string; how: string } | null> {
   const target = binPath();
   try {
     await mkdir(join(target, ".."), { recursive: true });
-    const self = process.execPath;
     const isCompiled = !/\/(bun|node)(\.exe)?$/.test(self);
 
     if (isCompiled) {
       const src = Bun.file(self);
       if (await src.exists()) {
-        await Bun.write(target, src);
-        await chmod(target, 0o755);
+        // Running from the installed binary: copying onto itself truncates it to 0 bytes.
+        if (await sameFile(self, target)) return { path: target, how: "already installed" };
+        // Temp file + rename, so a failed copy never leaves a truncated binary at target.
+        const tmp = `${target}.${process.pid}.tmp`;
+        try {
+          await Bun.write(tmp, src);
+          await chmod(tmp, 0o755);
+          await rename(tmp, target);
+        } catch (e) {
+          await rm(tmp, { force: true });
+          throw e;
+        }
         return { path: target, how: "copied the running binary" };
       }
     }
@@ -111,6 +120,10 @@ export async function installBinary(): Promise<{ path: string; how: string } | n
   } catch {
     return null;
   }
+}
+
+async function sameFile(a: string, b: string): Promise<boolean> {
+  try { return (await realpath(a)) === (await realpath(b)); } catch { return false; }
 }
 
 export async function binaryPresent(): Promise<boolean> {

@@ -43,7 +43,7 @@ ${c.bold("PLUMBING")}
   uninstall       Remove fieldbook's git hooks, leaving the store intact.
 
 ${c.gray("The bank is permanent and never pruned. Only logs expire, and anything")}
-${c.gray("flagged durable is lifted into the bank before its entry is deleted.")}
+${c.gray("flagged durable stays hot until someone decides whether to promote it.")}
 `;
 
 async function main(argv: string[]): Promise<number> {

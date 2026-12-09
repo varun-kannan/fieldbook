@@ -35,6 +35,10 @@ export function taskFromMessage(msg: string): string | null {
   return TRAILER_RE.exec(msg)?.[1] ?? null;
 }
 
+export function safeCommitText(value: string, enabled = true): string {
+  return enabled ? redact(value, { entropyWarning: false }).text : value;
+}
+
 async function resolve(): Promise<{ layout: Layout } | null> {
   const root = await findRoot();
   if (!root) return null;
@@ -100,7 +104,7 @@ export async function postCommit(): Promise<void> {
       e.commits = [...new Set([...e.commits, info.sha.slice(0, 7)])];
       e.files = [...new Set([...e.files, ...info.files])].slice(0, 60);
       e.diff_stat = { added: e.diff_stat.added + info.added, removed: e.diff_stat.removed + info.removed };
-      if (!e.title) e.title = info.subject;
+      if (!e.title) e.title = safeCommitText(info.subject, cfg.redaction.enabled);
       if (!e.author) e.author = info.author;
       if (!e.branch) e.branch = branch;
       if (cfg.redaction.enabled) {
@@ -132,7 +136,7 @@ async function writeSkeleton(
   const body = [
     "## What changed",
     "",
-    redactOn ? redact(info.subject, { entropyWarning: false }).text : info.subject,
+    safeCommitText(info.subject, redactOn),
     "",
     "## Why",
     "",
@@ -150,7 +154,7 @@ async function writeSkeleton(
   const e: entryMod.Entry = {
     ...base,
     path: join(layout.hot, entryMod.fileNameFor(id)),
-    title: info.subject,
+    title: safeCommitText(info.subject, redactOn),
     branch,
     author: info.author,
     date: info.date || new Date().toISOString(),

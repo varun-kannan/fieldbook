@@ -40,8 +40,8 @@ export async function init(argv: string[]): Promise<number> {
   ok(`${s.fileCount} files, ${s.graph.modules.length} modules, ${Object.keys(s.graph.languages).length} languages`);
 
   step("Mining git history...");
-  const mined = await miner.mine(root);
-  ok(mined.commits ? `${mined.commits} commits in the last 12 months, ${mined.authors.length} authors` : "No commit history yet");
+  const mined = await miner.mine(root, 3);
+  ok(mined.commits ? `${mined.commits} commits in the last 90 days, ${mined.authors.length} authors` : "No commit history yet");
 
   // ---- 2. interview ------------------------------------------------
   const iv = yes || !isTTY() ? bank.EMPTY_INTERVIEW : await interview(size, s);

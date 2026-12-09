@@ -5,8 +5,15 @@ import { redact, entropy, sniff } from "../src/redact.ts";
 import { section, isEnriched, digestLine } from "../src/logs/digest.ts";
 import { newId, serializeEntry, blank } from "../src/logs/entry.ts";
 import { styleOf } from "../src/git/mine.ts";
-import { taskFromMessage } from "../src/hooks/run.ts";
+import { safeCommitText, taskFromMessage } from "../src/hooks/run.ts";
 import { search, type Index } from "../src/indexer.ts";
+import { scanDetails, erDiagram } from "../src/scan/details.ts";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { layoutFor } from "../src/paths.ts";
+import { apply as applyPrune } from "../src/commands/prune.ts";
+import * as entries from "../src/logs/entry.ts";
 
 describe("frontmatter", () => {
   test("round-trips through parse and serialize", () => {
@@ -86,6 +93,11 @@ describe("redaction", () => {
     expect(redact(pem).text).toBe("[REDACTED:private-key]");
   });
 
+  test("catches bearer and authorization header values", () => {
+    expect(redact("Bearer abcdefghijklmnopqrstuvwxyz.1234567890").text).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(redact("Authorization: abcdefghijklmnop").text).toBe("Authorization=[REDACTED:authorization]");
+  });
+
   test("leaves ordinary prose untouched", () => {
     const prose = "We moved sessions to Redis because three pods broke affinity.";
     expect(redact(prose).text).toBe(prose);
@@ -95,6 +107,43 @@ describe("redaction", () => {
     expect(entropy("aaaaaaaa")).toBe(0);
     expect(entropy("a1B2c3D4e5F6")).toBeGreaterThan(3);
     expect(sniff("commit 3f8a9c21b4e5d6f7a8b9c0d1e2f3a4b5c6d7e8f9")).toEqual([]);
+  });
+});
+
+describe("repository details", () => {
+  test("extracts sourced routes, env names, Prisma models, and capped diagrams", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-details-"));
+    try {
+      await mkdir(join(root, "src"), { recursive: true });
+      await Bun.write(join(root, "package.json"), JSON.stringify({ name: "api", description: "Demo API", dependencies: { express: "1", passport: "1" } }));
+      await Bun.write(join(root, "README.md"), "# API\n\nServes widgets to operators.\n");
+      await Bun.write(join(root, ".env.example"), "DATABASE_URL=never-copy-this\nTOKEN=also-secret\n");
+      await Bun.write(join(root, "src", "server.ts"), "app.get('/widgets', handler) // TODO paginate\n");
+      await Bun.write(join(root, "schema.prisma"), "model User {\n id Int @id\n posts Post[] @relation(fields: [id], references: [id])\n}\nmodel Post {\n id Int @id\n}\n");
+      const files = ["package.json", "README.md", ".env.example", "src/server.ts", "schema.prisma"].map((x) => join(root, x));
+      const d = await scanDetails(root, files);
+      expect(d.project.name.value).toBe("api");
+      expect(d.routes[0]).toEqual({ value: "GET /widgets", source: "src/server.ts", inferred: false });
+      expect(d.env.map((x) => x.value)).toEqual(["DATABASE_URL", "TOKEN"]);
+      expect(d.models.map((x) => x.name)).toEqual(["User", "Post"]);
+      expect(erDiagram(d.models)).toContain("User }o--|| Post");
+      expect(JSON.stringify(d)).not.toContain("never-copy-this");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("prune safety", () => {
+  test("keeps a source entry when its digest cannot be written", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-prune-"));
+    try {
+      const layout = layoutFor(root);
+      await mkdir(layout.hot, { recursive: true });
+      await Bun.write(layout.digest, "blocks digest directory creation");
+      const e = { ...entries.blank("t-abc234"), path: join(layout.hot, "entry.md"), title: "keep me" };
+      await entries.write(e);
+      await expect(applyPrune(layout, [e], new Map([[e.id, "digest"]]) as never)).rejects.toThrow();
+      expect(await Bun.file(e.path).exists()).toBe(true);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
 
@@ -148,6 +197,12 @@ describe("commit trailer", () => {
   test("is absent when it is absent", () => {
     expect(taskFromMessage("feat: thing")).toBeNull();
     expect(taskFromMessage("mentions Fieldbook-Task inline but not as a trailer")).toBeNull();
+  });
+});
+
+describe("commit metadata redaction", () => {
+  test("removes secrets before a subject becomes entry frontmatter", () => {
+    expect(safeCommitText("rotate Authorization: abcdefghijklmnop")).toBe("rotate Authorization=[REDACTED:authorization]");
   });
 });
 

@@ -6,6 +6,7 @@ import { join, relative } from "node:path";
 import * as manifests from "./manifests.ts";
 import * as imports from "./imports.ts";
 import * as conventions from "./conventions.ts";
+import { scanDetails, type Details } from "./details.ts";
 import type { Config } from "../config.ts";
 
 export type Scan = {
@@ -15,6 +16,7 @@ export type Scan = {
   workspaces: string[];
   graph: imports.Graph;
   conventions: conventions.Convention[];
+  details: Details;
   scannedAt: string;
 };
 
@@ -22,7 +24,7 @@ export async function walk(root: string, cfg: Config): Promise<string[]> {
   const glob = new Glob("**/*");
   const out: string[] = [];
   const ignore = cfg.scan.ignore.map((p) => new Glob(p));
-  for await (const rel of glob.scan({ cwd: root, onlyFiles: true, dot: false })) {
+  for await (const rel of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
     if (rel.startsWith(".fieldbook/")) continue;
     if (ignore.some((g) => g.match(rel))) continue;
     out.push(join(root, rel));
@@ -33,11 +35,12 @@ export async function walk(root: string, cfg: Config): Promise<string[]> {
 
 export async function run(root: string, cfg: Config): Promise<Scan> {
   const files = await walk(root, cfg);
-  const [stacks, ws, graph, convs] = await Promise.all([
+  const [stacks, ws, graph, convs, details] = await Promise.all([
     manifests.detect(root),
     manifests.workspaces(root),
     imports.build(root, files),
     conventions.detect(root),
+    scanDetails(root, files),
   ]);
   return {
     root,
@@ -46,6 +49,7 @@ export async function run(root: string, cfg: Config): Promise<Scan> {
     workspaces: ws,
     graph,
     conventions: convs,
+    details,
     scannedAt: new Date().toISOString(),
   };
 }

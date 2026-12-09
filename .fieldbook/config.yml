@@ -42,4 +42,5 @@ scan:
 rules:
   # Tool files that receive a stub pointing at AGENTS.md. Detected at
   # init; add more by hand and run `fieldbook sync`.
-  targets: []
+  targets:
+    - "CLAUDE.md"

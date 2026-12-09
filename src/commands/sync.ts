@@ -19,7 +19,7 @@ export async function sync(argv: string[]): Promise<number> {
 
   step("Rescanning...");
   const s = await scan.run(layout.root, cfg);
-  const mined = await miner.mine(layout.root);
+  const mined = await miner.mine(layout.root, 3);
   ok(`${s.fileCount} files, ${s.graph.modules.length} modules`);
 
   step("Refreshing the bank...");

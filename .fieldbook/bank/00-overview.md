@@ -35,8 +35,8 @@ commits are attached yet.
 <!-- BEGIN fieldbook:generated:overview -->
 ## Shape of the code
 
-Mostly TypeScript. 37 files scanned, organised into `src/commands`, `src`, `src/scan`, `src/util`, `src/logs`, `src/hooks`.
-3 commits in the last 12 months.
+Mostly TypeScript. 156 files scanned, organised into `.claude`, `src/commands`, `src`, `src/scan`, `src/util`, `src/logs`.
+7 commits in the last 90 days.
 Full module map in `01-architecture.md`.
 
 ## How to record your work
@@ -55,8 +55,8 @@ durable: false      # true if this carries a decision worth keeping forever
 ```
 
 Set `durable: true` when the change embeds a real decision, including
-what you rejected and why. That flag is the only thing that lifts your
-reasoning into this bank before the entry expires.
+what you rejected and why. The flag keeps the entry hot until someone
+chooses whether to promote it into this bank.
 
 If anything you learn contradicts this bank, update the bank.
 <!-- END fieldbook:generated:overview -->

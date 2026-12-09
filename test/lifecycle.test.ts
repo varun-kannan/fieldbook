@@ -62,7 +62,7 @@ describe("init", () => {
     const { code, out } = await fb("init", "--yes");
     expect(code).toBe(0);
     expect(out).toContain("bank files written");
-    for (const f of ["config.yml", "bank/00-overview.md", "bank/04-decisions.md", "bank/flow.mmd"]) {
+    for (const f of ["config.yml", "bank/00-overview.md", "bank/04-decisions.md", "bank/07-project-brief.md", "bank/08-system-patterns.md", "bank/memory-index.md", "bank/flow.mmd", "bank/er.mmd"]) {
       expect(await Bun.file(join(repo, ".fieldbook", f)).exists()).toBe(true);
     }
     expect(await Bun.file(join(repo, "AGENTS.md")).exists()).toBe(true);
@@ -86,6 +86,11 @@ describe("init", () => {
     expect(stack).toContain("express");
     const arch = await Bun.file(join(repo, ".fieldbook", "bank", "01-architecture.md")).text();
     expect(arch).toContain("src");
+    const brief = await Bun.file(join(repo, ".fieldbook", "bank", "07-project-brief.md")).text();
+    expect(brief).toContain("demo");
+    expect(brief).toContain("source");
+    const index = await Bun.file(join(repo, ".fieldbook", "bank", "memory-index.md")).text();
+    expect(index).toContain("Estimated tokens");
   });
 
   test("refuses to run twice without --force", async () => {

@@ -48,6 +48,7 @@ export async function appendDigest(layout: Layout, month: string, lines: string[
  *  September by someone who saw the result and thought it was overkill. */
 export async function promote(layout: Layout, e: Entry): Promise<{ adr: string; path: string }> {
   const path = join(layout.bank, "04-decisions.md");
+  if (e.promoted_to) return { adr: e.promoted_to, path };
   const f = Bun.file(path);
   const existing = (await f.exists()) ? await f.text() : `# Decisions\n\n`;
 

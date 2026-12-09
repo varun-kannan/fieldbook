@@ -23,6 +23,9 @@ export const PATTERNS: Pattern[] = [
   { name: "connection-string", re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|rediss):\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "basic-auth-url", re: /\bhttps?:\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "npm-token", re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { name: "bearer-token", re: /\bBearer\s+[A-Za-z0-9._~+\/-]{16,}={0,2}\b/gi },
+  { name: "authorization", re: /\b(Authorization)\s*[=:]\s*['"]?([^\s'"#,}]{12,})['"]?/gi },
+  { name: "pem-certificate-key", re: /-----BEGIN ENCRYPTED PRIVATE KEY-----[\s\S]*?-----END ENCRYPTED PRIVATE KEY-----/g },
   { name: "env-assignment", re: /\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|APIKEY|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)\s*[=:]\s*['"]?([^\s'"#,}]{8,})['"]?/g },
 ];
 
@@ -36,9 +39,9 @@ export function redact(input: string, opts: { entropyWarning?: boolean } = {}): 
     text = text.replace(re, (match, ...groups) => {
       hits.push(name);
       // For keyed assignments keep the key so the entry still reads.
-      if (name === "env-assignment") {
+      if (name === "env-assignment" || name === "authorization") {
         const key = groups[0] as string;
-        return `${key}=[REDACTED:env]`;
+        return `${key}=[REDACTED:${name === "env-assignment" ? "env" : "authorization"}]`;
       }
       if (name === "aws-secret") return `aws_secret_access_key=[REDACTED:aws-secret]`;
       return `[REDACTED:${name}]`;

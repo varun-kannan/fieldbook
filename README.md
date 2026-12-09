@@ -4,9 +4,10 @@ A repository that keeps its own memory. Agents read it before working and
 write to it after, and it prunes itself so it never becomes the junk
 drawer nobody opens.
 
+Run it from this checkout with Bun:
+
 ```bash
-curl -fsSL fieldbook.dev/install | sh
-fieldbook init
+bun run src/cli.ts init
 ```
 
 ---
@@ -25,18 +26,18 @@ rather than asking the agent to go find it. The agent knows about the
 retry queue before it writes a line. It traces the bug to three pods
 behind a load balancer, adds Redis, rejects two alternatives, and writes
 the entry. On commit, one hook stamps the task id into a trailer and
-another attaches the commit and strips a connection string out of the
-diff.
+another attaches commit metadata and redacts secrets from the stored
+narrative.
 
 **March, week three.** Someone commits by hand at the end of a long day
 and writes nothing. The hook does not block them. It records what it can
-prove and leaves the *why* blank rather than inventing it. The next agent
-session reconstructs what it can and marks the result `inferred`, so a
-reader can always tell reconstructed reasoning from the real thing.
+prove and leaves the *why* blank rather than inventing it. A later person
+or agent can reconstruct the narrative while its `inferred` marker keeps
+that distinct from witnessed reasoning.
 
-**April.** Sixty entries cross the thirty-day line. Fifty-four were
-routine and collapse into digest lines with nobody asked. Six carry the
-durable flag. The review is six items long, so it gets done.
+**April.** Sixty entries cross the thirty-day line. Fifty-four routine
+entries collapse into digest lines. Six carry the durable flag and stay
+hot until someone reviews them.
 
 **September.** A new person sees Redis running for one service and thinks
 it is an unnecessary dependency. They open an agent session to remove it.
@@ -59,10 +60,9 @@ whenever a request landed on a different pod than the login.
 The two days they were about to spend rediscovering March are never
 spent. That is the entire product.
 
-**The part that is easy to miss.** Nobody maintained any of this. The
-interview happened once. Every entry after that was written by the thing
-making the change, or by a hook that never asked. Across seven months the
-only human decisions were six choices in April.
+The scanner, hooks and pruning commands maintain generated content. People
+and agents still own narrative, durable review and text outside generated
+blocks.
 
 ---
 
@@ -79,13 +79,11 @@ stream; the bank is slow, curated and permanent.
 
 ## Install
 
-| Channel | Command | For |
-|---|---|---|
-| Binary | `curl -fsSL fieldbook.dev/install \| sh` | Everyone, no runtime needed |
-
-`init` also places a binary in `~/.fieldbook/bin` so the git hooks can
-call it by absolute path. Hooks never resolve a package or touch the
-network: that cost would land on every single commit.
+This repository does not contain or publish an installer. During local
+development, run the CLI with `bun run src/cli.ts`. `init` writes a launcher
+to `~/.fieldbook/bin` when it runs from source, or copies the current compiled
+binary there when it runs as a compiled executable. Git hooks use that path
+first and fall back to a `fieldbook` executable already on `PATH`.
 
 ## Layout
 
@@ -101,6 +99,11 @@ your-repo/
     │   ├── 01-architecture.md ← module map, import graph, ownership
     │   ├── 02-stack.md        04-decisions.md   06-gotchas.md
     │   ├── 03-conventions.md  05-glossary.md    flow.mmd
+    │   ├── 07-project-brief.md     er.mmd
+    │   ├── 08-system-patterns.md
+    │   ├── 09-active-context.md
+    │   ├── 10-security.md
+    │   └── memory-index.md    summaries and token estimates
     └── logs/
         ├── hot/               ← full entries, last 30 days
         │   └── 2026-09-11-t-5pgweh.md
@@ -152,22 +155,27 @@ would conflict on every merge.
 
 ## What survives with no model at all
 
-Exact, from static analysis and git:
+Exact, from static analysis and git, with a source beside each detailed fact:
 
 - Stack and versions, parsed from manifests
 - Module map and import graph
-- Entry points, environment variables, scripts
+- Project identity and README purpose
+- Entry points, environment variable names, scripts, routes and Prisma models
+- Test tooling, CI, containers and common infrastructure files
+- TODO/FIXME counts, current branch, recent task logs and git activity
+- Capped Mermaid module and Prisma ER diagrams
 - Conventions, read out of eslint, prettier, ruff, editorconfig, tsconfig
 - Churn, ownership and commit-message conventions
 - Every mechanical field on a task entry
 
-Genuinely needs a model: the prose *why*, rejected alternatives, and
-digest summarisation. The interview closes most of that gap, because that
-is you supplying the why in your own words with no model involved.
+Scanner inferences, such as a folder's likely role or a file that appears to
+contain a job, are labelled `inferred`. The prose *why* and rejected
+alternatives need a person or model. The interview supplies that context in
+the user's own words.
 
 ## Secrets
 
-Redaction runs before anything reaches disk, never as cleanup afterwards.
+Generated bank text and hook-written narrative are redacted before writing.
 Known patterns are replaced with `[REDACTED:aws-key]`, so the fact of the
 change survives and the value does not. `doctor` re-scans existing logs,
 so a pattern added later still catches an old entry.
@@ -177,28 +185,20 @@ over any long string flags every git SHA, every base64 asset and every
 URL in ordinary prose. A redactor that mangles prose is a redactor people
 switch off, and then nothing is redacted at all.
 
-## Performance
+## Loading budget
 
-Measured on an M-series Mac with the compiled binary:
-
-| | median |
-|---|---:|
-| binary start-up | 20 ms |
-| `prepare-commit-msg` | 32 ms |
-| `post-commit` | 61 ms |
-
-Start-up is the reason for Bun. The rest is two `git show` calls and a
-file rewrite. The compiled binary is around 61 MB because it embeds the
-runtime, which is the honest cost of needing no runtime installed.
+Only `.fieldbook/bank/00-overview.md` is imported by the managed rules. The
+generated `memory-index.md` reports its current token estimate and lists every
+other bank file with a summary and estimate, so agents can load details only
+when needed.
 
 ## Not in v1
 
 - `stats` and `export`. Both need weeks of real logs before their output
   means anything.
-- Homebrew and Scoop. The npm and binary channels already reach everyone,
-  and each package definition needs a fresh checksum every release.
-- Monorepo routing. The per-package layout is right; cross-package commit
-  routing is a feature on its own.
+- Published installers or package-manager channels.
+- Per-package monorepo routing. Workspaces are listed, but one bank remains at
+  the repository root.
 - Tree-sitter. The import graph comes from Bun's own transpiler for
   JavaScript and TypeScript and from regex elsewhere, which removed the
   only unknown that could have forced a redesign.
@@ -209,7 +209,7 @@ runtime, which is the honest cost of needing no runtime installed.
 
 ```bash
 bun install
-bun test          # 52 tests, including a full lifecycle against real git
+bun test          # unit and full lifecycle tests against real git
 bun run build     # compile a standalone binary into dist/
 bun x tsc --noEmit
 ```

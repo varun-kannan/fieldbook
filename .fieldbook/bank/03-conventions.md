@@ -16,7 +16,9 @@ No consistent commit message convention detected.
 
 Recent subjects:
 
+- `Remove bunx fallback: the npm name fieldbook is an unrelated package`
+- `Stop init from truncating the installed binary when run from it`
+- `Relink task entries to rewritten commit IDs`
+- `Use ASCII punctuation in source and CLI output`
 - `Add the project's own bank and README`
-- `Separate curated bank content from generated blocks`
-- `Initial implementation of fieldbook`
 <!-- END fieldbook:generated:conventions -->

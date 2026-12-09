@@ -173,7 +173,7 @@ export const TEMPLATE = `## What changed
 
 <!-- What you chose, and what you turned down and why. If there is a real
      decision here, set durable: true in the frontmatter above: that flag
-     is what lifts this into the permanent bank before the entry expires. -->
+     keeps the entry hot until someone chooses whether to promote it. -->
 
 ## Dead ends
 

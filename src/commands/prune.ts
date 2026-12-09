@@ -128,7 +128,7 @@ function indent(s: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
-async function apply(layout: Layout, expiring: Entry[], results: Map<string, Outcome>) {
+export async function apply(layout: Layout, expiring: Entry[], results: Map<string, Outcome>) {
   const digested: Record<string, string[]> = {};
   const promoted: string[] = [];
   const digestFiles: string[] = [];
@@ -155,18 +155,25 @@ async function apply(layout: Layout, expiring: Entry[], results: Map<string, Out
     if (outcome === "promote") {
       const { adr, path } = await digest.promote(layout, e);
       e.promoted_to = adr;
+      await entryMod.write(e);
       promoted.push(adr);
       digestFiles.push(path);
     }
 
     const month = digest.monthOf(e);
     (digested[month] ??= []).push(digest.digestLine(e));
-    await unlink(e.path).catch(() => {});
     digestedCount += 1;
   }
 
   for (const [month, lines] of Object.entries(digested)) {
     digestFiles.push(await digest.appendDigest(layout, month, lines));
+  }
+
+  // Delete only after every digest write succeeds. A full disk or failed
+  // write must leave the source entries available for a safe retry.
+  for (const e of expiring) {
+    const outcome = results.get(e.id) ?? "keep";
+    if (outcome === "digest" || outcome === "promote") await unlink(e.path);
   }
 
   return { promoted, digested: digestedCount, dropped, kept, digestFiles };

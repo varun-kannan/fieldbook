@@ -10,6 +10,9 @@ import type { Layout } from "../paths.ts";
 import type { Scan } from "../scan/index.ts";
 import type { Mined } from "../git/mine.ts";
 import * as blocks from "../util/blocks.ts";
+import { erDiagram } from "../scan/details.ts";
+import { currentBranch } from "../util/sh.ts";
+import { redact } from "../redact.ts";
 
 export type Interview = {
   what: string; who: string; breaks: string; strange: string; dontTouch: string;
@@ -23,6 +26,8 @@ export const EMPTY_INTERVIEW: Interview = {
 export const FILES = [
   "00-overview.md", "01-architecture.md", "02-stack.md", "03-conventions.md",
   "04-decisions.md", "05-glossary.md", "06-gotchas.md",
+  "07-project-brief.md", "08-system-patterns.md", "09-active-context.md",
+  "10-security.md", "memory-index.md",
 ] as const;
 
 const TODO = "<!-- TODO:enrich -->";
@@ -65,6 +70,10 @@ export async function writeBank(
   await w("02-stack.md", "stack", stack(scan), scaffoldOf("Stack", "Languages, frameworks, versions and infrastructure. Generated; edit the manifests instead."));
   await w("03-conventions.md", "conventions", conventionsDoc(scan, mined), scaffoldOf("Conventions", "How code is written here. The tools below are the source of truth; this file only records which ones govern the repo."));
   await w("04-decisions.md", "decisions-header", decisionsHeader(), scaffoldDecisions());
+  await w("07-project-brief.md", "project-brief", safe(projectBrief(scan)), scaffoldOf("Project brief", "Scanned facts are regenerated. Human or agent notes belong outside the generated block."));
+  await w("08-system-patterns.md", "system-patterns", safe(systemPatterns(scan)), scaffoldOf("System patterns", "Routes, data, jobs, services, and diagrams proved from repository files."));
+  await w("09-active-context.md", "active-context", safe(await activeContext(layout, scan, mined)), scaffoldOf("Active context and progress", "Current repository state. No reason is inferred from activity."));
+  await w("10-security.md", "security", safe(security(scan)), scaffoldOf("Security", "Review pointers from dependencies and code signatures. These are facts and flags, not verdicts."));
 
   // Fully curated: seeded once, then left alone forever.
   if (opts.seed) {
@@ -75,7 +84,52 @@ export async function writeBank(
 
   await Bun.write(join(layout.bank, "flow.mmd"), flowchart(scan));
   written.push(join(layout.bank, "flow.mmd"));
+  await Bun.write(join(layout.bank, "er.mmd"), erDiagram(scan.details.models));
+  written.push(join(layout.bank, "er.mmd"));
+  await w("memory-index.md", "memory-index", await memoryIndex(layout), scaffoldOf("Memory index", "Load detailed files only when the task needs them."));
   return written;
+}
+
+const safe = (value: string) => redact(value, { entropyWarning: false }).text;
+const fact = (x: { value: string; source: string; inferred?: boolean }) => `- ${x.value} _[${x.inferred ? "inferred from" : "source"}: \`${x.source}\`]_`;
+const facts = (xs: { value: string; source: string; inferred?: boolean }[]) => xs.length ? xs.map(fact).join("\n") : "_Nothing detected._";
+
+function projectBrief(scan: Scan): string {
+  const d = scan.details;
+  return `## Identity\n\n${fact(d.project.name)}\n${d.project.description ? fact(d.project.description) : ""}\n${d.project.purpose ? fact(d.project.purpose) : ""}\n\n## Structure map\n\n${facts(d.structure)}\n\n## Entry points\n\n${bullets(scan.graph.entrypoints.map((x) => `\`${x}\` _[source: file path]_`))}\n\n## Monorepo packages and apps\n\n${bullets(scan.workspaces.map((x) => `\`${x}\` _[source: workspace manifest]_`))}`;
+}
+
+function systemPatterns(scan: Scan): string {
+  const d = scan.details;
+  const serviceFacts = [...d.services];
+  for (const stack of scan.stacks) for (const dep of stack.deps) {
+    if (/(redis|amqp|bull|kafka|sqs|stripe|aws|sendgrid|twilio|firebase|supabase|fastapi|flask|spring)/i.test(dep.name)) serviceFacts.push({ value: dep.name, source: stack.manifest });
+  }
+  const models = d.models.length ? d.models.map((m) => `### ${m.name}\n\n${m.fields.map((f) => `- \`${f}\``).join("\n")}\n\n_Source: Prisma schema._`).join("\n\n") : "_No Prisma models detected._";
+  return `## HTTP routes\n\n${facts(d.routes)}\n\n## Data models\n\n${models}\n\n## Queues and jobs\n\n${facts(d.jobs)}\n\n## External services and frameworks\n\n${facts(serviceFacts)}\n\n## Module flow\n\n\`\`\`mermaid\n${flowchart(scan).replace(/^%%.*\n/, "")}\`\`\`\n\n## Entity relationships\n\n\`\`\`mermaid\n${erDiagram(d.models)}\`\`\``;
+}
+
+async function activeContext(layout: Layout, scan: Scan, mined: Mined): Promise<string> {
+  const branch = await currentBranch();
+  const todo = Object.entries(scan.details.todos).sort((a, b) => b[1] - a[1]).map(([area, n]) => `- \`${area}\`: ${n}`).join("\n") || "_No TODO or FIXME markers detected._";
+  let logs: string[] = [];
+  try { logs = (await Array.fromAsync(new Bun.Glob("*.md").scan({ cwd: layout.hot }))).sort().slice(-8); } catch { /* absent on first init */ }
+  const hot = mined.churn.slice(0, 10).map((x) => `- \`${x.path}\`: ${x.commits} commits _[source: git history, ${mined.since || "available history"}]_`).join("\n") || "_No git activity detected._";
+  return `## Current branch\n\n- \`${branch}\` _[source: git]_\n\n## Open work markers\n\n${todo}\n\n## Recent task logs\n\n${bullets(logs.map((x) => `\`${x}\` _[source: .fieldbook/logs/hot]_`))}\n\n## Activity\n\n${hot}\n\nContributors: ${mined.authors.length} named contributors in the scanned history. _[source: git author names; emails excluded]_\n\nRecent commit subjects:\n\n${bullets(mined.messageStyle.sampleSubjects.map((x) => `\`${x}\` _[source: git log]_`))}`;
+}
+
+function security(scan: Scan): string {
+  return `## Configuration names\n\nValues are never copied.\n\n${facts(scan.details.env)}\n\n## Review pointers\n\n${facts(scan.details.security)}\n\n## CI and infrastructure\n\n${facts([...scan.details.ci, ...scan.details.infra])}`;
+}
+
+async function memoryIndex(layout: Layout): Promise<string> {
+  let names: string[] = [];
+  try { names = (await Array.fromAsync(new Bun.Glob("*.{md,mmd}").scan({ cwd: layout.bank }))).sort().filter((x) => x !== "memory-index.md"); } catch { /* first write */ }
+  const summaries: Record<string, string> = { "00-overview.md": "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, and Mermaid diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped Prisma entity relationship diagram." };
+  const rows: string[] = [];
+  for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); rows.push(`| \`${name}\` | ${summaries[name] ?? "Repository memory."} | ~${Math.ceil(body.length / 4)} |`); }
+  const always = await Bun.file(join(layout.bank, "00-overview.md")).text();
+  return `## Loading budget\n\nOnly \`00-overview.md\` is imported automatically. Its current estimate is ~${Math.ceil(always.length / 4)} tokens. Everything below is on demand.\n\n| File | Summary | Estimated tokens |\n|---|---|---:|\n${rows.join("\n")}`;
 }
 
 async function writeOnce(path: string, content: string) {
@@ -130,7 +184,7 @@ function overview(scan: Scan, mined: Mined, name: string): string {
   return `## Shape of the code
 
 ${langs ? `Mostly ${langs}.` : ""} ${scan.fileCount} files scanned${mods ? `, organised into ${mods}` : ""}.
-${mined.commits ? `${mined.commits} commits in the last 12 months.` : "No commit history mined yet."}
+${mined.commits ? `${mined.commits} commits in the last 90 days.` : "No commit history mined yet."}
 Full module map in \`01-architecture.md\`.
 
 ## How to record your work
@@ -149,8 +203,8 @@ durable: false      # true if this carries a decision worth keeping forever
 \`\`\`
 
 Set \`durable: true\` when the change embeds a real decision, including
-what you rejected and why. That flag is the only thing that lifts your
-reasoning into this bank before the entry expires.
+what you rejected and why. The flag keeps the entry hot until someone
+chooses whether to promote it into this bank.
 
 If anything you learn contradicts this bank, update the bank.`;
 }
@@ -188,6 +242,8 @@ function stack(scan: Scan): string {
     const top = s.deps.filter((d) => !d.dev).slice(0, 14).map((d) => `\`${d.name}@${d.version}\``).join(", ");
     const dev = s.deps.filter((d) => d.dev).slice(0, 10).map((d) => `\`${d.name}\``).join(", ");
     const scripts = Object.entries(s.scripts).slice(0, 12).map(([k, v]) => `| \`${k}\` | \`${v}\` |`).join("\n");
+    const grouped = Object.entries(Object.groupBy(s.deps, (d) => dependencyRole(d.name)))
+      .map(([role, ds]) => `- **${role}:** ${ds!.slice(0, 12).map((d) => `\`${d.name}\``).join(", ")}`).join("\n");
     return `### ${s.ecosystem}
 
 Declared in \`${s.manifest}\`${s.name ? ` as \`${s.name}\`` : ""}${s.runtimeVersion ? `, ${s.runtimeVersion}` : ""}.
@@ -195,9 +251,22 @@ Declared in \`${s.manifest}\`${s.name ? ` as \`${s.name}\`` : ""}${s.runtimeVers
 ${top ? `**Runtime dependencies:** ${top}` : ""}
 ${dev ? `\n**Development:** ${dev}` : ""}
 
+${grouped ? `**Dependencies by role:**\n\n${grouped}` : ""}
+
 ${scripts ? `| Script | Runs |\n|---|---|\n${scripts}` : ""}`;
   });
-  return parts.join("\n\n");
+  const extra = `## Testing\n\n${facts(scan.details.testing)}\n\n## CI workflows\n\n${facts(scan.details.ci)}\n\n## Containers and infrastructure\n\n${facts(scan.details.infra)}`;
+  return `${parts.join("\n\n")}\n\n${extra}`;
+}
+
+function dependencyRole(name: string): string {
+  if (/(express|fastify|next|fastapi|flask|spring|nest)/i.test(name)) return "web";
+  if (/(prisma|sequelize|typeorm|sqlalchemy|mongoose|postgres|mysql|redis)/i.test(name)) return "data";
+  if (/(jest|vitest|mocha|pytest|playwright|cypress|testing)/i.test(name)) return "testing";
+  if (/(eslint|prettier|ruff|typescript|types)/i.test(name)) return "tooling";
+  if (/(auth|passport|jose|jwt|bcrypt|argon)/i.test(name)) return "authentication";
+  if (/(bull|queue|kafka|amqp)/i.test(name)) return "messaging";
+  return "other";
 }
 
 function conventionsDoc(scan: Scan, mined: Mined): string {

@@ -1,5 +1,5 @@
 /** Where everything lives. */
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { homedir } from "node:os";
 import { repoRoot } from "./util/sh.ts";
 import { die } from "./util/term.ts";
@@ -12,17 +12,18 @@ export type Layout = {
 };
 
 export function layoutFor(root: string): Layout {
-  const store = join(root, STORE);
+  const path = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\") ? win32 : posix;
+  const store = path.join(root, STORE);
   return {
     root, store,
-    config: join(store, "config.yml"),
-    index: join(store, "index.json"),
-    state: join(store, ".state.json"),
-    bank: join(store, "bank"),
-    logs: join(store, "logs"),
-    hot: join(store, "logs", "hot"),
-    digest: join(store, "logs", "digest"),
-    pending: join(store, "pending.json"),
+    config: path.join(store, "config.yml"),
+    index: path.join(store, "index.json"),
+    state: path.join(store, ".state.json"),
+    bank: path.join(store, "bank"),
+    logs: path.join(store, "logs"),
+    hot: path.join(store, "logs", "hot"),
+    digest: path.join(store, "logs", "digest"),
+    pending: path.join(store, "pending.json"),
   };
 }
 

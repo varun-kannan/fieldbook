@@ -114,6 +114,12 @@ export async function doctor(argv: string[]): Promise<number> {
       fix: async () => { const r = await hooks.installBinary(); return r ? `installed ${r.path}` : "could not install a binary"; },
     });
   }
+  const missingHooks = await hooks.missing(layout.root);
+  for (const hook of missingHooks) findings.push({
+    level: "warn",
+    msg: `${hook.hook} is not installed at the effective hooks path ${relative(layout.root, hook.path)}.`,
+    fix: async () => { await hooks.install(layout.root); return "installed Fieldbook hooks"; },
+  });
 
   // --- index -----------------------------------------------------
   const idxFile = Bun.file(layout.index);

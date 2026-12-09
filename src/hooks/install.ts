@@ -9,13 +9,14 @@ import { mkdir, chmod, stat, realpath, rename, rm } from "node:fs/promises";
 import { git } from "../util/sh.ts";
 import { binPath } from "../paths.ts";
 import * as blocks from "../util/blocks.ts";
+import { atomicWrite } from "../util/fs.ts";
 
 export const HOOKS = ["prepare-commit-msg", "post-commit"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged"; path: string };
 
-async function hooksDir(root: string): Promise<string> {
+export async function hooksDir(root: string): Promise<string> {
   const configured = await git("-C", root, "config", "--get", "core.hooksPath");
   const gitDir = (await git("-C", root, "rev-parse", "--git-dir")) || ".git";
   const base = gitDir.startsWith("/") ? gitDir : join(root, gitDir);
@@ -49,15 +50,37 @@ export async function install(root: string): Promise<HookResult[]> {
     const existing = had ? await f.text() : "";
     const m = blocks.markers(`hook:${hook}`, "hash");
 
-    let base = existing;
-    if (!had || !existing.trim()) base = "#!/bin/sh\n";
-    else if (!existing.startsWith("#!")) base = `#!/bin/sh\n${existing}`;
-
-    const next = blocks.upsert(base, m, script(hook, bin));
+    let next: string;
+    if (blocks.has(existing, m)) {
+      next = blocks.upsert(existing, m, script(hook, bin));
+    } else if (!had || !existing.trim()) {
+      next = blocks.upsert("#!/bin/sh\n", m, script(hook, bin));
+    } else {
+      const base = existing.startsWith("#!") ? existing : `#!/bin/sh\n${existing}`;
+      const newline = base.indexOf("\n");
+      const shebang = base.slice(0, newline);
+      const body = base.slice(newline + 1).replace(/\s+$/, "");
+      const managed = blocks.upsert("", m, script(hook, bin)).trim();
+      // The original runs in a subshell so even `exit` or `exec` cannot
+      // make Fieldbook unreachable. Its status is preserved exactly.
+      next = `${shebang}\n(\n${body}\n)\nfieldbook_status=$?\n${managed}\nexit "$fieldbook_status"\n`;
+    }
     if (had && next === existing) { out.push({ hook, action: "unchanged", path }); continue; }
-    await Bun.write(path, next);
+    await atomicWrite(path, next);
     await chmod(path, 0o755);
     out.push({ hook, action: had ? (blocks.has(existing, m) ? "updated" : "wrapped") : "created", path });
+  }
+  return out;
+}
+
+export async function missing(root: string): Promise<{ hook: HookName; path: string }[]> {
+  const dir = await hooksDir(root);
+  const out: { hook: HookName; path: string }[] = [];
+  for (const hook of HOOKS) {
+    const path = join(dir, hook);
+    const file = Bun.file(path);
+    const text = (await file.exists()) ? await file.text() : "";
+    if (!blocks.has(text, blocks.markers(`hook:${hook}`, "hash"))) out.push({ hook, path });
   }
   return out;
 }
@@ -73,7 +96,7 @@ export async function uninstall(root: string): Promise<string[]> {
     const m = blocks.markers(`hook:${hook}`, "hash");
     if (!blocks.has(text, m)) continue;
     const next = blocks.remove(text, m);
-    await Bun.write(path, next);
+    await atomicWrite(path, next);
     removed.push(path);
   }
   return removed;
@@ -111,7 +134,7 @@ export async function installBinary(self = process.execPath): Promise<{ path: st
     // Running from source: write a launcher that pins this checkout.
     const entry = Bun.fileURLToPath(new URL("../cli.ts", import.meta.url));
     if (await Bun.file(entry).exists()) {
-      await Bun.write(target, `#!/bin/sh\nexec "${self}" run "${entry}" "$@"\n`);
+      await atomicWrite(target, `#!/bin/sh\nexec "${self}" run "${entry}" "$@"\n`);
       await chmod(target, 0o755);
       return { path: target, how: "wrote a launcher for this checkout" };
     }

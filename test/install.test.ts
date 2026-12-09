@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, mkdir, symlink, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installBinary } from "../src/hooks/install.ts";
+import { install, installBinary, missing } from "../src/hooks/install.ts";
 import { binPath } from "../src/paths.ts";
 
 let home = "";
@@ -46,5 +46,33 @@ describe("installBinary", () => {
     expect(r?.how).toBe("copied the running binary");
     expect(await Bun.file(binPath()).text()).toBe("new binary");
     expect((await readdir(join(home, "bin"))).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+});
+
+describe("hook coexistence", () => {
+  test("an existing hook can exit early and still runs Fieldbook afterward", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "fb-hooks-"));
+    try {
+      await Bun.$`git init -q ${repo}`;
+      const hooks = join(repo, ".git", "hooks");
+      await Bun.write(join(hooks, "prepare-commit-msg"), "#!/bin/sh\nprintf rewritten > \"$1\"\nexit 0\n");
+      await install(repo);
+      const text = await Bun.file(join(hooks, "prepare-commit-msg")).text();
+      expect(text.indexOf("exit 0")).toBeLessThan(text.indexOf("BEGIN fieldbook:hook"));
+      expect(text).toContain("fieldbook_status=$?");
+      expect(await missing(repo)).toEqual([]);
+    } finally { await rm(repo, { recursive: true, force: true }); }
+  });
+
+  test("installs and diagnoses hooks at core.hooksPath", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "fb-husky-"));
+    try {
+      await Bun.$`git init -q ${repo}`;
+      await Bun.$`git -C ${repo} config core.hooksPath .husky`;
+      expect((await missing(repo)).map((x) => x.hook)).toEqual(["prepare-commit-msg", "post-commit"]);
+      await install(repo);
+      expect(await Bun.file(join(repo, ".husky", "post-commit")).exists()).toBe(true);
+      expect(await missing(repo)).toEqual([]);
+    } finally { await rm(repo, { recursive: true, force: true }); }
   });
 });

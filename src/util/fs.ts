@@ -1,9 +1,15 @@
 import { mkdir, open, readFile, rename, rm, stat, utimes } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join, posix, win32 } from "node:path";
+
+export function atomicTempPath(path: string, id: string = crypto.randomUUID(), pid = process.pid): string {
+  const style = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") ? win32 : posix;
+  return style.join(style.dirname(path), `.${style.basename(path)}.${pid}.${id}.tmp`);
+}
 
 export async function atomicWrite(path: string, content: string | Uint8Array): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.${path.split(/[\\/]/).at(-1)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+  const style = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") ? win32 : posix;
+  await mkdir(style.dirname(path), { recursive: true });
+  const tmp = atomicTempPath(path);
   try {
     await Bun.write(tmp, content);
     await rename(tmp, path);

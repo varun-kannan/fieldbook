@@ -15,7 +15,15 @@ import { layoutFor } from "../src/paths.ts";
 import { apply as applyPrune } from "../src/commands/prune.ts";
 import * as entries from "../src/logs/entry.ts";
 import * as digests from "../src/logs/digest.ts";
-import { withLock } from "../src/util/fs.ts";
+import { atomicTempPath, withLock } from "../src/util/fs.ts";
+
+describe("Windows paths", () => {
+  test("builds layouts and sibling atomic temp files with win32 semantics", () => {
+    const layout = layoutFor("C:\\work\\api");
+    expect(layout.config).toBe("C:\\work\\api\\.fieldbook\\config.yml");
+    expect(atomicTempPath(layout.config, "id", 42)).toBe("C:\\work\\api\\.fieldbook\\.config.yml.42.id.tmp");
+  });
+});
 
 describe("write lock", () => {
   test("does not retry work that throws EEXIST", async () => {
@@ -212,6 +220,31 @@ describe("repository details", () => {
       expect(details.jobs.some((x) => x.value === "worker.py")).toBe(true);
       expect(details.services.some((x) => x.value === "Compose service: db")).toBe(true);
       expect(details.packages[0]?.name).toBe("@demo/web");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("resolves reliable router mounts and records ORM keys", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-mounts-"));
+    try {
+      const fixtures: Record<string, string> = {
+        "src/server.ts": "import orders from './routes/orders'; app.use('/api/orders', orders);",
+        "src/routes/orders.ts": "router.get('/:id', handler);",
+        "app/main.py": "from app.routers import users\napp.include_router(users.router, prefix='/users')",
+        "app/routers/users.py": "@router.get('/{id}')\ndef get_user(): pass",
+        "src/ProductController.java": "@RestController\n@RequestMapping(\"/api/products\")\nclass ProductController { @GetMapping(\"/{id}\") void get() {} }",
+        "src/fastify.ts": "import users from './users'; server.register(users, { prefix: '/v1/users' });",
+        "src/users.ts": "server.get('/me', handler);",
+        "schema.prisma": "model User {\n id Int @id\n email String @unique\n orders Order[]\n}\nmodel Order {\n id Int @id\n userId Int\n user User @relation(fields: [userId], references: [id])\n}",
+      };
+      for (const [name, content] of Object.entries(fixtures)) { await mkdir(join(root, name, ".."), { recursive: true }); await Bun.write(join(root, name), content); }
+      const details = await scanDetails(root, Object.keys(fixtures).map((x) => join(root, x)));
+      expect(details.routes.map((x) => x.value)).toContain("GET /api/orders/:id");
+      expect(details.routes.map((x) => x.value)).toContain("GET /users/{id}");
+      expect(details.routes.map((x) => x.value)).toContain("GET /api/products/{id}");
+      expect(details.routes.map((x) => x.value)).toContain("GET /v1/users/me");
+      expect(details.models.find((x) => x.name === "User")?.fields).toContain("id Int (PK)");
+      expect(details.models.find((x) => x.name === "User")?.fields).toContain("email String (unique)");
+      expect(details.routeMounts).toHaveLength(3);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

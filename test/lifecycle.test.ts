@@ -93,10 +93,13 @@ describe("init", () => {
     expect(index).toContain("Estimated tokens");
   });
 
-  test("refuses to run twice without --force", async () => {
+  test("running init again migrates through sync without losing human text", async () => {
+    const overview = join(repo, ".fieldbook", "bank", "00-overview.md");
+    await Bun.write(overview, (await Bun.file(overview).text()) + "\nHuman upgrade note.\n");
     const { code, out } = await fb("init");
-    expect(code).not.toBe(0);
-    expect(out).toContain("already exists");
+    expect(code).toBe(0);
+    expect(out).toContain("migrating it with sync");
+    expect(await Bun.file(overview).text()).toContain("Human upgrade note.");
   });
 });
 

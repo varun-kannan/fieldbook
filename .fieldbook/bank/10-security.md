@@ -15,6 +15,7 @@ _Nothing detected._
 - Review src/logs/entry.ts: touches crypto, subprocess, or raw SQL _[source: `src/logs/entry.ts keyword match`]_
 - Review src/scan/details.ts: touches crypto, subprocess, or raw SQL _[source: `src/scan/details.ts keyword match`]_
 - Review src/bank/write.ts: touches crypto, subprocess, or raw SQL _[source: `src/bank/write.ts keyword match`]_
+- Review src/util/fs.ts: touches crypto, subprocess, or raw SQL _[source: `src/util/fs.ts keyword match`]_
 - Review .claude/worktrees/modest-lovelace-43c776/src/rules/inject.ts: touches crypto, subprocess, or raw SQL _[source: `.claude/worktrees/modest-lovelace-43c776/src/rules/inject.ts keyword match`]_
 - Review .claude/worktrees/modest-lovelace-43c776/src/logs/entry.ts: touches crypto, subprocess, or raw SQL _[source: `.claude/worktrees/modest-lovelace-43c776/src/logs/entry.ts keyword match`]_
 - Review .claude/worktrees/modest-lovelace-43c776/src/bank/write.ts: touches crypto, subprocess, or raw SQL _[source: `.claude/worktrees/modest-lovelace-43c776/src/bank/write.ts keyword match`]_

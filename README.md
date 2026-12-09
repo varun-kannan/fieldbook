@@ -79,11 +79,18 @@ stream; the bank is slow, curated and permanent.
 
 ## Install
 
-This repository does not contain or publish an installer. During local
-development, run the CLI with `bun run src/cli.ts`. `init` writes a launcher
-to `~/.fieldbook/bin` when it runs from source, or copies the current compiled
-binary there when it runs as a compiled executable. Git hooks use that path
-first and fall back to a `fieldbook` executable already on `PATH`.
+Build and install a standalone binary without writing outside the requested
+destination:
+
+```bash
+bun run build
+FIELDBOOK_HOME="$HOME/.fieldbook" dist/fieldbook init --yes
+```
+
+`init` installs through a sibling temporary file and atomic rename, so an
+upgrade cannot truncate the binary currently running. During development,
+`bun run src/cli.ts init --yes` installs a launcher for this checkout instead.
+Tests and packaging can set `FIELDBOOK_HOME` to an isolated directory.
 
 ## Layout
 

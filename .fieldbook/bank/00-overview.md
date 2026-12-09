@@ -35,8 +35,8 @@ commits are attached yet.
 <!-- BEGIN fieldbook:generated:overview -->
 ## Shape of the code
 
-Mostly TypeScript. 156 files scanned, organised into `.claude`, `src/commands`, `src`, `src/scan`, `src/util`, `src/logs`.
-7 commits in the last 90 days.
+Mostly TypeScript. 158 files scanned, organised into `.claude`, `src/commands`, `src`, `src/scan`, `src/util`, `src/logs`.
+9 commits in the last 90 days.
 Full module map in `01-architecture.md`.
 
 ## How to record your work

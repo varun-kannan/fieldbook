@@ -2,6 +2,7 @@ import { basename, dirname, extname, relative, sep } from "node:path";
 
 export type SourceFact = { value: string; source: string; inferred?: boolean };
 export type Model = { name: string; fields: string[]; relations: string[] };
+export type RouteMount = { prefix: string; source: string; target: string };
 export type Migration = { tool: string; count: number; latest: string; source: string };
 export type PackageSummary = { path: string; name: string; scripts: string[]; dependencies: string[] };
 export type Details = {
@@ -21,6 +22,7 @@ export type Details = {
   schemas: SourceFact[];
   featureFlags: SourceFact[];
   packages: PackageSummary[];
+  routeMounts: RouteMount[];
 };
 
 const text = async (path: string) => {
@@ -73,6 +75,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   const schemas: SourceFact[] = [], featureFlags: SourceFact[] = [];
   const migrationFiles = new Map<string, string[]>();
   const packages: PackageSummary[] = [];
+  const routeMounts: RouteMount[] = [];
   const deps = { ...(pkg.dependencies as Record<string, string> ?? {}), ...(pkg.devDependencies as Record<string, string> ?? {}) };
   for (const [lock, manager] of [["bun.lock", "Bun"], ["bun.lockb", "Bun"], ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "Yarn"], ["package-lock.json", "npm"], ["uv.lock", "uv"], ["poetry.lock", "Poetry"]] as const) {
     if (rels.includes(lock)) add(infra, `Package manager: ${manager}`, lock);
@@ -106,11 +109,33 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     if (/(?:docker-)?compose\.ya?ml$/i.test(rel)) for (const m of (await text(file)).matchAll(/^\s{2}([A-Za-z0-9_.-]+):\s*$/gm)) add(services, `Compose service: ${m[1]}`, rel);
     if (!/\.(?:[cm]?[jt]sx?|py|java|rb|sql|prisma)$/i.test(rel)) continue;
     const code = await text(file); if (code.length > 600_000) continue;
+    const springPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"']+)["']/.exec(code)?.[1] ?? "";
+    const imports = new Map<string, string>();
+    for (const m of code.matchAll(/import\s+(\w+)\s+from\s+["']([^"']+)["']/g)) imports.set(m[1]!, m[2]!);
+    for (const m of code.matchAll(/(?:app|server)\.use\(\s*["']([^"']+)["']\s*,\s*(\w+)/g)) {
+      const target = imports.get(m[2]!); if (target) routeMounts.push({ prefix: m[1]!, source: rel, target });
+    }
+    for (const m of code.matchAll(/(?:app|server)\.register\(\s*(\w+)\s*,\s*\{[\s\S]{0,300}?prefix\s*:\s*["']([^"']+)["']/g)) {
+      const target = imports.get(m[1]!); if (target) routeMounts.push({ prefix: m[2]!, source: rel, target });
+    }
+    for (const m of code.matchAll(/include_router\(\s*([\w.]+)[\s\S]{0,200}?prefix\s*=\s*["']([^"']+)["']/g)) {
+      const module = m[1]!.split(".")[0]!;
+      const from = new RegExp(`from\\s+([\\w.]+)\\s+import\\s+[^\\n]*\\b${module}\\b`).exec(code)?.[1];
+      if (from) routeMounts.push({ prefix: m[2]!, source: rel, target: `${from.replace(/\./g, "/")}/${module}.py` });
+    }
     const area = dirname(rel) === "." ? "(root)" : dirname(rel).split("/").slice(0, 2).join("/");
     const count = (code.match(/\b(?:TODO|FIXME)\b/g) ?? []).length; if (count) todos[area] = (todos[area] ?? 0) + count;
     for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^"'`]+)["'`]/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    for (const declared of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Router\(|[\w.]+\.Router\()/g)) {
+      const escaped = declared[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const route = new RegExp(`\\b${escaped}\\.(get|post|put|patch|delete|options|head)\\(\\s*[\"'\x60]([^\"'\x60]+)[\"'\x60]`, "g");
+      for (const m of code.matchAll(route)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    }
     for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"']+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
-    for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"']*)["']/g)) add(routes, `${m[1]!.toUpperCase().replace("MAPPING", "")} ${m[2] || "/"}`, rel);
+    for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"']*)["']/g)) {
+      const path = springPrefix ? `${springPrefix}/${(m[2] || "").replace(/^\//, "")}`.replace(/\/$/, "") : (m[2] || "/");
+      add(routes, `${m[1]!.toUpperCase().replace("MAPPING", "")} ${path}`, rel);
+    }
     if (/\b(queue|worker|cron|schedule|job)\b/i.test(code)) add(jobs, rel, `${rel} keyword match`, true);
     if (/(?:\bBullMQ\b|\bnew Queue\b|\bCelery\(|\bshared_task\b|\bsidekiq\b|\bcron\.|\bschedule\.)/i.test(code)) add(jobs, rel, rel);
     if (/\b(?:feature[_-]?flags?|LaunchDarkly|Unleash|isEnabled|variation)\b/i.test(code)) add(featureFlags, rel, `${rel} feature flag signature`, true);
@@ -121,7 +146,8 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
         const fields: string[] = [], relations: string[] = [];
         for (const line of block[2]!.split("\n")) {
           const m = /^\s*(\w+)\s+([A-Za-z]\w*)(\[\]|\?)?/.exec(line); if (!m) continue;
-          fields.push(`${m[1]} ${m[2]}${m[3] ?? ""}`); if (/^\s*\w+\s+\w+(?:\[\]|\?)?\s+@relation/.test(line)) relations.push(`${m[1]} -> ${m[2]}`);
+          const keys = [line.includes("@id") ? "PK" : "", line.includes("@unique") ? "unique" : "", line.includes("@relation") ? "FK/relation" : ""].filter(Boolean).join(", ");
+          fields.push(`${m[1]} ${m[2]}${m[3] ?? ""}${keys ? ` (${keys})` : ""}`); if (/^\s*\w+\s+\w+(?:\[\]|\?)?\s+@relation/.test(line)) relations.push(`${m[1]} -> ${m[2]}`);
         }
         models.push({ name: block[1]!, fields: fields.slice(0, 12), relations });
       }
@@ -130,7 +156,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields: [], relations: [] });
     }
     if (extname(rel) === ".py") for (const m of code.matchAll(/class\s+(\w+)\s*\((?:[^)]*\b(?:Base|models\.Model)[^)]*)\)\s*:/g)) {
-      const fields = [...code.slice(m.index, m.index + 3000).matchAll(/^\s+(\w+)\s*=\s*(?:Column\(|models\.\w+Field\()/gm)].map((x) => x[1]!).slice(0, 12);
+      const fields = [...code.slice(m.index, m.index + 3000).matchAll(/^\s+(\w+)\s*=\s*Column\(\s*([\w.]+)([^\n]*)/gm)].map((x) => `${x[1]} ${x[2]}${/primary_key\s*=\s*True/.test(x[3]!) ? " (PK)" : ""}${/unique\s*=\s*True/.test(x[3]!) ? " (unique)" : ""}${/ForeignKey\(/.test(x[3]!) ? " (FK)" : ""}`).slice(0, 12);
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields, relations: [] });
     }
     if (/\.(?:ts|js)$/i.test(rel)) for (const m of code.matchAll(/(?:@Entity\([^)]*\)\s*export\s+class|sequelize\.define\(|pgTable\()\s*["']?(\w+)/g)) {
@@ -138,7 +164,14 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
   }
   const migrations = [...migrationFiles].map(([tool, xs]) => ({ tool, count: xs.length, latest: xs.sort().at(-1)!, source: xs[0]! }));
-  return { project, structure, routes: routes.slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages };
+  for (const mount of routeMounts) {
+    const target = mount.target.replace(/^\.\//, "").replace(/\.[^.]+$/, "");
+    for (const route of [...routes]) if (route.source.replace(/\.[^.]+$/, "").endsWith(target)) {
+      const [method, path = "/"] = route.value.split(/\s+/, 2);
+      add(routes, `${method} ${`${mount.prefix}/${path.replace(/^\//, "")}`.replace(/\/$/, "")}`, `${mount.source} mounts ${route.source}`);
+    }
+  }
+  return { project, structure, routes: routes.slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages, routeMounts };
 }
 
 export function erDiagram(models: Model[]): string {

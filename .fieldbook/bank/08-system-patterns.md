@@ -6,10 +6,20 @@ Routes, data, jobs, services, and diagrams proved from repository files.
 ## HTTP routes
 
 - GET /widgets _[source: `test/units.test.ts`]_
+- GET /:id _[source: `test/units.test.ts`]_
+- GET /{id} _[source: `test/units.test.ts`]_
 
 ## Data models
 
-_No Prisma models detected._
+_No data models detected._
+
+## Schema contracts
+
+_Nothing detected._
+
+## Migration history
+
+_No migrations detected._
 
 ## Queues and jobs
 
@@ -26,7 +36,20 @@ _No Prisma models detected._
 - .claude/worktrees/pensive-borg-4baa98/src/commands/init.ts _[inferred from: `.claude/worktrees/pensive-borg-4baa98/src/commands/init.ts keyword match`]_
 - .claude/worktrees/pensive-borg-4baa98/src/logs/pending.ts _[inferred from: `.claude/worktrees/pensive-borg-4baa98/src/logs/pending.ts keyword match`]_
 - .claude/worktrees/pensive-borg-4baa98/test/lifecycle.test.ts _[inferred from: `.claude/worktrees/pensive-borg-4baa98/test/lifecycle.test.ts keyword match`]_
+- test/units.test.ts _[inferred from: `test/units.test.ts keyword match`]_
+- test/units.test.ts _[source: `test/units.test.ts`]_
 - test/lifecycle.test.ts _[inferred from: `test/lifecycle.test.ts keyword match`]_
+
+## Feature flags
+
+- src/scan/details.ts _[inferred from: `src/scan/details.ts feature flag signature`]_
+- src/bank/write.ts _[inferred from: `src/bank/write.ts feature flag signature`]_
+- test/units.test.ts _[inferred from: `test/units.test.ts feature flag signature`]_
+
+## Workspace packages
+
+- `.claude/worktrees/modest-lovelace-43c776` (fieldbook): scripts dev, test, build, build:all; dependencies none
+- `.claude/worktrees/pensive-borg-4baa98` (fieldbook): scripts dev, test, build, build:all; dependencies none
 
 ## External services and frameworks
 
@@ -40,7 +63,7 @@ flowchart TD
   m1["src/commands<br/><small>8 files</small>"]
   m2["src<br/><small>5 files</small>"]
   m3["src/scan<br/><small>5 files</small>"]
-  m4["src/util<br/><small>4 files</small>"]
+  m4["src/util<br/><small>5 files</small>"]
   m5["src/logs<br/><small>3 files</small>"]
   m6["test<br/><small>3 files</small>"]
   m7["src/hooks<br/><small>2 files</small>"]
@@ -82,6 +105,6 @@ flowchart TD
 
 ```mermaid
 erDiagram
-  %% No Prisma models detected.
+  %% No data models detected.
 ```
 <!-- END fieldbook:generated:system-patterns -->

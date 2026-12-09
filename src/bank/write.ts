@@ -104,7 +104,7 @@ function mermaidId(value: string): string { return `n${Math.abs([...value].reduc
 
 function routeFlow(scan: Scan): string {
   if (!scan.details.routes.length) return "";
-  const lines = ["flowchart LR"];
+  const lines = ["flowchart LR", "  %% Best-effort static view; dynamic registrations and runtime middleware may be missing."];
   const groups = new Map<string, typeof scan.details.routes>();
   for (const route of scan.details.routes.slice(0, 24)) {
     const key = (route.value.split(/\s+/)[1] ?? "/").split("/").filter(Boolean)[0] ?? "root";
@@ -113,10 +113,15 @@ function routeFlow(scan: Scan): string {
   for (const [group, routes] of groups) {
     const gid = mermaidId(`group-${group}`); lines.push(`  ${gid}["${group} routes"]`);
     for (const route of routes.slice(0, 6)) {
-      const sid = mermaidId(route.source); lines.push(`  ${gid} --> ${sid}["${route.source}"]`);
-      const imports = scan.graph.files.find((f) => f.file.split("\\").join("/") === route.source)?.imports.filter((x) => x.startsWith(".")).slice(0, 4) ?? [];
-      for (const item of imports) lines.push(`  ${sid} --> ${mermaidId(route.source + item)}["${item}"]`);
+      const source = route.source.split(" mounts ").at(-1)!;
+      const sid = mermaidId(source); lines.push(`  ${gid} --> ${sid}["${source}"]`);
+      const imports = scan.graph.files.find((f) => f.file.split("\\").join("/") === source)?.imports.filter((x) => x.startsWith(".")).slice(0, 4) ?? [];
+      for (const item of imports) lines.push(`  ${sid} --> ${mermaidId(source + item)}["${item}"]`);
     }
+  }
+  for (const mount of scan.details.routeMounts.slice(0, 12)) {
+    lines.push(`  ${mermaidId(mount.source)}["${mount.source}"]`);
+    lines.push(`  ${mermaidId(mount.source)} -->|"mount ${mount.prefix}"| ${mermaidId(mount.target)}["${mount.target}"]`);
   }
   return `${lines.join("\n")}\n`;
 }

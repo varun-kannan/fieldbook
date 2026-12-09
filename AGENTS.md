@@ -26,5 +26,12 @@ Set `durable: true` in the entry frontmatter when the change embeds a
 decision that will still matter in six months. The flag keeps the entry
 hot until someone chooses whether to promote it into the permanent bank.
 
+**Keep narrative current:** at task end, fill relevant `TODO:enrich`
+sections in product context, active work, features, and pitfalls. When a
+decision is made, record rejected alternatives in `04-decisions.md` or
+the durable task entry. When a failure teaches a reusable lesson, append it
+to `13-errors.md`. Mark anything reconstructed rather than witnessed as
+`inferred`.
+
 **If anything you learn contradicts the bank, update the bank.**
 <!-- END fieldbook:rules -->

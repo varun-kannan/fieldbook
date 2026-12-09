@@ -16,6 +16,7 @@ import * as indexer from "../indexer.ts";
 import * as entryMod from "../logs/entry.ts";
 import { ask, confirm, heading, ok, say, step, table, warn, die, c, isTTY, closePrompt } from "../util/term.ts";
 import { atomicWrite } from "../util/fs.ts";
+import { sync } from "./sync.ts";
 
 export async function init(argv: string[]): Promise<number> {
   const force = argv.includes("--force");
@@ -27,7 +28,8 @@ export async function init(argv: string[]): Promise<number> {
   const layout = layoutFor(root);
 
   if ((await Bun.file(layout.config).exists()) && !force) {
-    die(`A fieldbook store already exists at ${relative(process.cwd(), layout.store) || layout.store}. Use \`fieldbook sync\` to refresh it, or --force to redo init.`);
+    say("An existing Fieldbook store was found; migrating it with sync while preserving text outside managed blocks.");
+    return sync(argv);
   }
 
   const projectName = basename(root);

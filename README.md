@@ -145,15 +145,27 @@ The store lives at `.fieldbook/` unless told otherwise. Set
 `FIELDBOOK_STORE` or pass `--store <path>` (the flag wins) to keep it
 somewhere else, for example `.harness/memory`. The path is relative to
 the repository root. Absolute paths, `..`, a path that runs through a
-symlink or a file, anything inside `.git`, and characters other than
-letters, digits, `.`, `-`, `_` and `/` are refused before anything is
-written.
+symlink or a file, anything inside `.git` (in any letter case), a path
+that starts with `-`, and characters other than letters, digits, `.`,
+`-`, `_` and `/` are refused before anything is written. A store that
+contains a symlink anywhere inside it is refused too, so a cloned
+repository cannot point the bank or the logs at a file outside it.
 
 Every command uses the configured store, including the git hooks. `init`
 writes the store path into each hook (`fieldbook hook post-commit --store
 ".harness/memory"`), so a commit made from a shell without the variable
 still lands in the right place. `sync` refreshes the store path in hooks
 that are already installed and leaves removed hooks removed.
+
+Hooks go where git runs them (`git rev-parse --git-path hooks`), which
+respects `core.hooksPath` and, in a linked worktree, is the shared hooks
+directory of the main repository. An existing shell hook is wrapped: its
+body runs in a subshell, fieldbook runs after it, and the hook exits with
+the original status. Any other existing hook (Python, Node, a binary, or
+a symlink) is moved aside to `<hook>.fieldbook-orig`, untouched, and a
+new shell hook calls it with the same arguments before running
+fieldbook. `fieldbook uninstall` moves it back exactly as it was, and
+keeps a wrapped hook executable.
 
 When a non-default store is requested and a `.fieldbook/` store already
 exists, `init` and `sync` move it and print one line saying what moved.
@@ -195,7 +207,16 @@ creates the others, including during `doctor --fix`. It does not delete
 files written earlier. The list is saved as `rules.requested` in
 `config.yml`, so a later run without the variable keeps to it; delete that
 key to return to detection. When `agents` is not in the list, each named
-file carries the full rules instead of a pointer to `AGENTS.md`.
+file carries the full rules instead of a pointer to `AGENTS.md`. An
+unknown name in the saved list is ignored with a warning (and a `doctor`
+finding); an unknown name in `--targets` or `FIELDBOOK_TARGETS` is an
+error.
+
+A rules file, or a folder on the way to it, that is a symlink is skipped
+with a note rather than written through, and the same holds for
+`.gitignore`. Fieldbook never reads or writes through a link inside the
+repository: a symlinked manifest, `tsconfig.json` or workspace
+`package.json` is ignored by the scanner.
 
 The rules block imports `<store>/bank/00-overview.md`, names the store
 path for the bank and logs, and points agents at
@@ -258,6 +279,7 @@ these instead of the full report:
 - before `init`: `{"schema": 1, "initialized": false, "root": ..., "store": ...}`
 - outside a git repository: `{"schema": 1, "initialized": false, "error": "not inside a git repository"}`
 - with an invalid `--store` or `FIELDBOOK_STORE`: `{"schema": 1, "initialized": false, "error": ...}`, where `error` says what is wrong with the path
+- with any other error, such as an invalid `--targets`, `--rules` or `FIELDBOOK_RULES` value or a store holding a symlink: `{"schema": 1, "initialized": ..., "error": ...}`
 
 | Field | Meaning |
 |---|---|
@@ -289,6 +311,13 @@ Fieldbook-Task: t-5pgweh
 the diff stat, and runs redaction. Neither hook can fail a commit. A hook
 that blocks a commit is a hook that gets deleted, and a deleted hook
 records nothing at all.
+
+`post-commit` waits at most one second for the store lock. If another
+fieldbook command holds it, the commit is queued in the git directory
+(`git rev-parse --git-path fieldbook-queue`, never committed) and
+recorded, in order, by the next commit or the next `sync`. Recording a
+commit an entry already lists changes nothing, and an entry whose text
+would not change is not rewritten.
 
 ## One entry per task, not per commit
 
@@ -342,10 +371,25 @@ too many false positives.
 Bank and log files are written to a sibling temporary file and atomically
 renamed into place. Repository-scoped locking protects shared read-modify-write
 operations such as ADR numbering, digest appends, sync and post-commit entry
-updates. Frontmatter serializes every string as an explicit YAML string, so
+updates. A lock left by a process that has died is reclaimed at once,
+and any lock older than two minutes is treated as stale; a lock path that
+is a directory or another non-file is cleared rather than waited on.
+Commands other than the hook wait up to ten seconds for the lock and then
+fail with a message. Frontmatter serializes every string as an explicit YAML string, so
 commit ids such as `89646e6`, dates, versions and numeric branch names cannot
 be reinterpreted as numbers or timestamps. `sync` repairs the old short-SHA
 failure only when the corrupted value maps to a real commit in that repository.
+Frontmatter keys fieldbook does not know are kept on every rewrite.
+`durable` accepts `true`, `yes` and `on` (and `false`, `no`, `off`) in any
+case; an entry whose `durable` value is anything else is never pruned,
+and `doctor` lists it. Frontmatter that expands past ten thousand nodes
+through YAML aliases is treated as malformed.
+
+If `config.yml` does not parse, commands warn and use the defaults for
+that run, but `sync` leaves the file as it is and `prune` refuses to run,
+since the default retention could delete logs kept for longer. `doctor`
+reports the error. `sync` rewrites `config.yml` only when a saved value
+actually changes, so comments in it survive.
 
 ## Loading budget
 

@@ -74,8 +74,8 @@ async function main(argv: string[]): Promise<number> {
     return 1;
   };
   if (store === "") return storeError(new Error("--store needs a path relative to the repository root."));
-  if (targets === "") throw new Error("--targets needs a comma list, for example agents,claude.");
-  if (rulesMode === "") throw new Error("--rules needs a mode: full or lean.");
+  if (targets === "") return storeError(new Error("--targets needs a comma list, for example agents,claude."));
+  if (rulesMode === "") return storeError(new Error("--rules needs a mode: full or lean."));
 
   // Commands read the store and targets from the environment, so the
   // flags are folded in once here. The flag wins over an inherited value.

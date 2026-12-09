@@ -30,6 +30,29 @@ async function mdIn(dir: string): Promise<string[]> {
   } catch { return []; }
 }
 
+const TODO = "<!-- TODO:enrich -->";
+
+/** The text with unfilled scaffold sections blanked: the heading, the
+ *  TODO marker and the italic placeholder under it. Those are prompts for
+ *  an agent, and they would otherwise match searches such as "failed".
+ *  Lines are blanked, not removed, so excerpt line numbers still match the
+ *  file. */
+export function withoutPrompts(text: string): string {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trim() !== TODO) continue;
+    lines[i] = "";
+    if (i >= 2 && lines[i - 1]!.trim() === "" && /^#{1,6}\s/.test(lines[i - 2]!)) lines[i - 2] = "";
+    if (!lines[i + 1]?.startsWith("_")) continue;
+    for (let j = i + 1; j < lines.length; j++) {
+      const done = lines[j]!.trimEnd().endsWith("_");
+      lines[j] = "";
+      if (done) break;
+    }
+  }
+  return lines.join("\n");
+}
+
 export async function build(layout: Layout): Promise<Index> {
   const docs: Doc[] = [];
 
@@ -37,7 +60,7 @@ export async function build(layout: Layout): Promise<Index> {
     const text = await Bun.file(p).text();
     docs.push({
       path: relative(layout.root, p), kind: "bank",
-      title: /^#\s+(.+)$/m.exec(text)?.[1] ?? p.split("/").pop() ?? "", text,
+      title: /^#\s+(.+)$/m.exec(text)?.[1] ?? p.split("/").pop() ?? "", text: withoutPrompts(text),
     });
   }
 
@@ -46,7 +69,7 @@ export async function build(layout: Layout): Promise<Index> {
       path: relative(layout.root, e.path), kind: "hot", id: e.id,
       title: e.title || e.id, date: e.date, durable: e.durable, origin: e.origin,
       promoted: e.promoted_to || undefined,
-      text: e.body,
+      text: withoutPrompts(e.body),
     });
   }
 

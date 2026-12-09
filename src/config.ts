@@ -25,15 +25,28 @@ export const DEFAULTS: Config = {
   rules: { targets: [], requested: [], mode: "full" },
 };
 
+/** The config with the defaults filled in. A file that does not parse
+ *  reads as the defaults, which is what the commit hooks want: they must
+ *  keep working. Commands that write config.yml or delete logs use
+ *  loadChecked() instead and stop short of that. */
 export async function load(layout: Layout): Promise<Config> {
+  return (await loadChecked(layout)).cfg;
+}
+
+/** The config, plus why config.yml could not be used when it could not. */
+export async function loadChecked(layout: Layout): Promise<{ cfg: Config; error: string | null }> {
   const f = Bun.file(layout.config);
-  if (!(await f.exists())) return structuredClone(DEFAULTS);
+  if (!(await f.exists())) return { cfg: structuredClone(DEFAULTS), error: null };
+  let raw: unknown;
   try {
-    const raw = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML.parse(await f.text());
-    return merge(structuredClone(DEFAULTS), raw);
-  } catch {
-    return structuredClone(DEFAULTS);
+    raw = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML.parse(await f.text());
+  } catch (error) {
+    return { cfg: structuredClone(DEFAULTS), error: `${layout.storePath}/config.yml does not parse (${error instanceof Error ? error.message : String(error)}).` };
   }
+  if (raw !== null && raw !== undefined && (typeof raw !== "object" || Array.isArray(raw))) {
+    return { cfg: structuredClone(DEFAULTS), error: `${layout.storePath}/config.yml is not a mapping of settings.` };
+  }
+  return { cfg: merge(structuredClone(DEFAULTS), raw), error: null };
 }
 
 function merge(base: Config, raw: unknown): Config {

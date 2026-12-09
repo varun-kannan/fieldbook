@@ -11,7 +11,7 @@
 import { join, dirname } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
 import * as blocks from "../util/blocks.ts";
-import { atomicWrite } from "../util/fs.ts";
+import { assertNoLinks, atomicWrite } from "../util/fs.ts";
 import { STORE } from "../paths.ts";
 
 export type Target = {
@@ -82,6 +82,8 @@ export type Selection = {
   /** The explicit list, or null when targets were detected. */
   requested: string[] | null;
   mode: RulesMode;
+  /** Names in the saved list that fieldbook does not know, left out. */
+  ignored: string[];
 };
 
 /** Which rules files to write. An explicit list (env or flag, else the
@@ -91,9 +93,15 @@ export type Selection = {
 export async function select(root: string, opts: { allTools?: boolean; saved?: string[]; savedMode?: RulesMode } = {}): Promise<Selection> {
   const mode = rulesMode(opts.savedMode);
   const fromEnv = process.env.FIELDBOOK_TARGETS;
-  const requested = fromEnv !== undefined ? parseTargets(fromEnv) : opts.saved?.length ? parseTargets(opts.saved.join(",")) : null;
-  if (requested) return { agents: requested.includes("agents"), targets: TARGETS.filter((t) => requested.includes(t.id)), requested, mode };
-  return { agents: true, targets: opts.allTools ? TARGETS : await detect(root), requested: null, mode };
+  // A typo in config.yml (or a name from a newer version) must not stop
+  // every command: unknown saved names are dropped and reported. An
+  // explicit flag or variable is still checked strictly.
+  const savedIds = [...new Set((opts.saved ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean))];
+  const ignored = fromEnv !== undefined ? [] : savedIds.filter((x) => !TARGET_NAMES.includes(x));
+  const known = savedIds.filter((x) => TARGET_NAMES.includes(x));
+  const requested = fromEnv !== undefined ? parseTargets(fromEnv) : known.length ? known : null;
+  if (requested) return { agents: requested.includes("agents"), targets: TARGETS.filter((t) => requested.includes(t.id)), requested, mode, ignored };
+  return { agents: true, targets: opts.allTools ? TARGETS : await detect(root), requested: null, mode, ignored };
 }
 
 /** The files a selection writes, as recorded in config. Detected mode
@@ -182,16 +190,22 @@ Project memory: \`${store}/bank/\`. Start from
 
 export type InjectResult = { file: string; action: "created" | "updated" | "unchanged" | "skipped"; note?: string };
 
-async function writeManaged(path: string, name: string, comment: "html" | "hash", content: string, header: string): Promise<InjectResult["action"]> {
+/** Write one managed block. A file reached through a symlink (or a
+ *  symlinked folder on the way to it) is skipped: writing would replace
+ *  the link, or follow it out of the repository. */
+async function writeManaged(root: string, path: string, name: string, comment: "html" | "hash", content: string, header: string): Promise<Omit<InjectResult, "file">> {
+  try { await assertNoLinks(root, path); } catch (error) {
+    return { action: "skipped", note: (error as Error).message };
+  }
   await mkdir(dirname(path), { recursive: true });
   const f = Bun.file(path);
   const had = await f.exists();
   const existing = had ? await f.text() : header;
   const m = blocks.markers(name, comment);
   const next = blocks.upsert(existing, m, content);
-  if (had && next === existing) return "unchanged";
-  await atomicWrite(path, next);
-  return had ? "updated" : "created";
+  if (had && next === existing) return { action: "unchanged" };
+  await atomicWrite(path, next, root);
+  return { action: had ? "updated" : "created" };
 }
 
 /** Write the rules into AGENTS.md (when `includeAgents`) and each target.
@@ -203,11 +217,11 @@ export async function inject(root: string, targets: Target[], store = STORE, inc
 
   if (includeAgents) {
     const agentsPath = join(root, "AGENTS.md");
-    const action = await writeManaged(
-      agentsPath, "rules", "html", body,
+    const r = await writeManaged(
+      root, agentsPath, "rules", "html", body,
       `# Agent rules\n\nInstructions for any AI agent working in this repository.\n\n`,
     );
-    out.push({ file: "AGENTS.md", action });
+    out.push({ file: "AGENTS.md", ...r });
   }
 
   for (const t of targets) {
@@ -224,15 +238,15 @@ export async function inject(root: string, targets: Target[], store = STORE, inc
         : mode === "lean"
           ? "@AGENTS.md\n\nThe rules in `AGENTS.md` govern this repository."
           : `@AGENTS.md\n@${store}/bank/00-overview.md\n\nThe rules in \`AGENTS.md\` govern this repository. The bank above is its memory;\n\`${store}/bank/memory-index.md\` lists the rest for selective loading.`;
-      const a = await writeManaged(join(root, t.file), "rules", t.comment, claude, `# ${"Claude Code"} instructions\n\n`);
-      out.push({ file: t.file, action: a });
+      const r = await writeManaged(root, join(root, t.file), "rules", t.comment, claude, `# ${"Claude Code"} instructions\n\n`);
+      out.push({ file: t.file, ...r });
       continue;
     }
     // The lean rules are no longer than the stub, and unlike the stub they
     // still work in a tool that does not follow the pointer to AGENTS.md.
     const stub = includeAgents && mode === "full" ? stubBody(store) : body;
-    const a = await writeManaged(join(root, t.file), "rules", t.comment, stub, "");
-    out.push({ file: t.file, action: a });
+    const r = await writeManaged(root, join(root, t.file), "rules", t.comment, stub, "");
+    out.push({ file: t.file, ...r });
   }
 
   return out;

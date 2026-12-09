@@ -26,8 +26,11 @@ export function read(text: string, m: Marker): string | null {
   return hit ? (hit[1] ?? "") : null;
 }
 
-/** Replace the block's contents, or append a fresh block when absent. */
+/** Replace the block's contents, or append a fresh block when absent.
+ *  Content holding the block's own marker would end the block early and
+ *  leave the rest outside it, growing the file on every rewrite. */
 export function upsert(text: string, m: Marker, content: string): string {
+  if (content.includes(m.begin) || content.includes(m.end)) throw new Error(`Refusing to write a block whose content contains its own marker (${m.end}).`);
   const block = `${m.begin}\n${content.trim()}\n${m.end}`;
   if (has(text, m)) {
     const re = new RegExp(`${esc(m.begin)}[\\s\\S]*?${esc(m.end)}`);

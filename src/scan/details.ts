@@ -28,9 +28,14 @@ export type Details = {
   routeMounts: RouteMount[];
 };
 
+/** Files past this size are generated or vendored; reading them only
+ *  costs memory and regex time. Checked before the read, not after. */
+const MAX_BYTES = 600_000;
+
 const text = async (path: string) => {
-  try { return await Bun.file(path).text(); } catch { return ""; }
+  try { const f = Bun.file(path); return f.size > MAX_BYTES ? "" : await f.text(); } catch { return ""; }
 };
+const json = async (path: string) => JSON.parse(await text(path)) as Record<string, unknown>;
 
 function paragraph(markdown: string): string {
   return markdown.split(/\r?\n\s*\r?\n/).map((p) => p.replace(/^#+\s+.*$/gm, "").replace(/\s+/g, " ").trim())
@@ -56,12 +61,14 @@ const role = (name: string) => {
  *  CommonJS `require` with or without destructuring. */
 function moduleBindings(code: string): Map<string, string> {
   const out = new Map<string, string>();
-  for (const m of code.matchAll(/import\s+(\w+)\s*(?:,\s*\{[^}]*\})?\s+from\s+["']([^"']+)["']/g)) out.set(m[1]!, m[2]!);
-  for (const m of code.matchAll(/import\s+(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\s+["']([^"']+)["']/g)) {
+  // Brace lists are bounded: `[^}]*` from every unclosed `{` would rescan
+  // to the end of the file, which is quadratic over a crafted file.
+  for (const m of code.matchAll(/import\s+(\w+)\s*(?:,\s*\{[^}]{0,1000}\})?\s+from\s+["']([^"']+)["']/g)) out.set(m[1]!, m[2]!);
+  for (const m of code.matchAll(/import\s+(?:\w+\s*,\s*)?\{([^}]{0,1000})\}\s*from\s+["']([^"']+)["']/g)) {
     for (const part of m[1]!.split(",")) { const name = part.trim().split(/\s+as\s+/).at(-1)!.trim(); if (name) out.set(name, m[2]!); }
   }
   for (const m of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) out.set(m[1]!, m[2]!);
-  for (const m of code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) {
+  for (const m of code.matchAll(/\b(?:const|let|var)\s*\{([^}]{0,1000})\}\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) {
     for (const part of m[1]!.split(",")) { const name = part.trim().split(":").at(-1)!.trim(); if (name) out.set(name, m[2]!); }
   }
   return out;
@@ -109,7 +116,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   const rels = files.map((f) => relative(root, f).split(sep).join("/"));
   const pkgPath = files.find((f) => relative(root, f) === "package.json");
   let pkg: Record<string, unknown> = {};
-  if (pkgPath) try { pkg = await Bun.file(pkgPath).json() as Record<string, unknown>; } catch { /* invalid manifest */ }
+  if (pkgPath) try { pkg = await json(pkgPath); } catch { /* invalid manifest */ }
   const readme = files.find((f) => /^readme\.md$/i.test(relative(root, f)));
   const readmeText = readme ? await text(readme) : "";
   const pyPath = files.find((f) => relative(root, f) === "pyproject.toml");
@@ -167,15 +174,15 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
       migrationFiles.set(tool, found);
     }
     if (basename(rel) === "package.json" && rel !== "package.json") {
-      try { const p = await Bun.file(file).json() as Record<string, unknown>; packages.push({ path: dirname(rel), name: String(p.name ?? dirname(rel)), scripts: Object.keys((p.scripts ?? {}) as object), dependencies: Object.keys((p.dependencies ?? {}) as object).slice(0, 12) }); } catch { /* invalid workspace manifest */ }
+      try { const p = await json(file); packages.push({ path: dirname(rel), name: String(p.name ?? dirname(rel)), scripts: Object.keys((p.scripts ?? {}) as object), dependencies: Object.keys((p.dependencies ?? {}) as object).slice(0, 12) }); } catch { /* invalid workspace manifest */ }
     }
     if (/(?:docker-)?compose\.ya?ml$/i.test(rel)) for (const m of (await text(file)).matchAll(/^\s{2}([A-Za-z0-9_.-]+):\s*$/gm)) add(services, `Compose service: ${m[1]}`, rel);
     if (!/\.(?:[cm]?[jt]sx?|py|java|rb|sql|prisma)$/i.test(rel)) continue;
     const code = await text(file); if (code.length > 600_000) continue;
-    const springPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"']+)["']/.exec(code)?.[1] ?? "";
+    const springPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"'\n]+)["']/.exec(code)?.[1] ?? "";
     const imports = moduleBindings(code);
     const local = (spec: string) => resolveSpecifier(rel, spec);
-    for (const m of code.matchAll(/\b\w+\.use\(\s*["'`]([^"'`]+)["'`]\s*,([^;\n]*)/g)) {
+    for (const m of code.matchAll(/\b\w+\.use\(\s*["'`]([^"'`\n]+)["'`]\s*,([^;\n]*)/g)) {
       // Middleware may sit between the prefix and the router, so every
       // argument that names a local module counts.
       const args = m[2]!;
@@ -193,14 +200,14 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
     const area = dirname(rel) === "." ? "(root)" : dirname(rel).split("/").slice(0, 2).join("/");
     const count = (code.match(/\b(?:TODO|FIXME)\b/g) ?? []).length; if (count) todos[area] = (todos[area] ?? 0) + count;
-    for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^"'`]+)["'`]/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^"'`\n]+)["'`]/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     for (const declared of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Router\(|[\w.]+\.Router\()/g)) {
       const escaped = declared[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const route = new RegExp(`\\b${escaped}\\.(get|post|put|patch|delete|options|head)\\(\\s*[\"'\x60]([^\"'\x60]+)[\"'\x60]`, "g");
+      const route = new RegExp(`\\b${escaped}\\.(get|post|put|patch|delete|options|head)\\(\\s*[\"'\x60]([^\"'\x60\\n]+)[\"'\x60]`, "g");
       for (const m of code.matchAll(route)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     }
-    for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"']+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
-    for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"']*)["']/g)) {
+    for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"'\n]+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"'\n]*)["']/g)) {
       const path = springPrefix ? `${springPrefix}/${(m[2] || "").replace(/^\//, "")}`.replace(/\/$/, "") : (m[2] || "/");
       add(routes, `${m[1]!.toUpperCase().replace("MAPPING", "")} ${path}`, rel);
     }
@@ -210,24 +217,35 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     if (/\b(crypto|subprocess|child_process|execFile|spawn|SELECT\s|INSERT\s|UPDATE\s|DELETE\s+FROM)\b/i.test(code)) add(security, `Review ${rel}: touches crypto, subprocess, or raw SQL`, `${rel} keyword match`);
     if (/test|spec|__tests__/.test(rel)) add(testing, rel, rel);
     if (extname(rel) === ".prisma") {
-      for (const block of code.matchAll(/model\s+(\w+)\s*\{([\s\S]*?)\}/g)) {
+      // The body is found with indexOf rather than a lazy `[\s\S]*?\}`, which
+      // rescans to the end of the file from every unclosed `model X {`.
+      let next = 0;
+      for (const head of code.matchAll(/model\s+(\w+)\s*\{/g)) {
+        if (head.index < next) continue;
+        const start = head.index + head[0].length;
+        const end = code.indexOf("}", start);
+        if (end === -1) break;
+        next = end + 1;
         const fields: string[] = [], relations: string[] = [];
-        for (const line of block[2]!.split("\n")) {
+        for (const line of code.slice(start, end).split("\n")) {
           const m = /^\s*(\w+)\s+([A-Za-z]\w*)(\[\]|\?)?/.exec(line); if (!m) continue;
           const keys = [line.includes("@id") ? "PK" : "", line.includes("@unique") ? "unique" : "", line.includes("@relation") ? "FK/relation" : ""].filter(Boolean).join(", ");
           fields.push(`${m[1]} ${m[2]}${m[3] ?? ""}${keys ? ` (${keys})` : ""}`); if (/^\s*\w+\s+\w+(?:\[\]|\?)?\s+@relation/.test(line)) relations.push(`${m[1]} -> ${m[2]}`);
         }
-        models.push({ name: block[1]!, fields: fields.slice(0, 12), relations });
+        models.push({ name: head[1]!, fields: fields.slice(0, 12), relations });
       }
     }
     if (extname(rel) === ".sql") for (const m of code.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?([A-Za-z_]\w*)/gi)) {
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields: [], relations: [] });
     }
-    if (extname(rel) === ".py") for (const m of code.matchAll(/class\s+(\w+)\s*\((?:[^)]*\b(?:Base|models\.Model)[^)]*)\)\s*:/g)) {
+    // Bounded windows: an unbounded `[^)]*` on both sides of the base name
+    // backtracks quadratically over a file of unclosed `class X(` lines.
+    if (extname(rel) === ".py") for (const m of code.matchAll(/class\s+(\w+)\s*\(([^)]{0,500})\)\s*:/g)) {
+      if (!/\b(?:Base|models\.Model)/.test(m[2]!)) continue;
       const fields = [...code.slice(m.index, m.index + 3000).matchAll(/^\s+(\w+)\s*=\s*Column\(\s*([\w.]+)([^\n]*)/gm)].map((x) => `${x[1]} ${x[2]}${/primary_key\s*=\s*True/.test(x[3]!) ? " (PK)" : ""}${/unique\s*=\s*True/.test(x[3]!) ? " (unique)" : ""}${/ForeignKey\(/.test(x[3]!) ? " (FK)" : ""}`).slice(0, 12);
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields, relations: [] });
     }
-    if (/\.(?:ts|js)$/i.test(rel)) for (const m of code.matchAll(/(?:@Entity\([^)]*\)\s*export\s+class|sequelize\.define\(|pgTable\()\s*["']?(\w+)/g)) {
+    if (/\.(?:ts|js)$/i.test(rel)) for (const m of code.matchAll(/(?:@Entity\([^)]{0,500}\)\s*export\s+class|sequelize\.define\(|pgTable\()\s*["']?(\w+)/g)) {
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields: [], relations: [] });
     }
   }

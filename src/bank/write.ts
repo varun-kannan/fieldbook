@@ -15,6 +15,7 @@ import { erDiagram } from "../scan/details.ts";
 import { currentBranch } from "../util/sh.ts";
 import { redact } from "../redact.ts";
 import { atomicWrite } from "../util/fs.ts";
+import { cell, inline, label } from "../util/text.ts";
 
 export type Interview = {
   what: string; who: string; breaks: string; strange: string; dontTouch: string;
@@ -101,7 +102,7 @@ export async function writeBank(
   await block("12-progress.md", narrativeScaffold("Active work and next steps", ["What is in progress now?", "What should happen next, and why?", "What is blocked or deliberately deferred?"]));
   await block("13-errors.md", narrativeScaffold("Errors and pitfalls", ["What failed, how did it present, and what fixed it?", "What should future work avoid or verify?"]));
   for (const { file, name } of featureGroups(scan)) {
-    await w(file, r[file]!.block!, r[file]!.content, narrativeScaffold(`Feature: ${name}`, ["What user need does this feature serve?", "What invariants and edge cases matter?"]));
+    await w(file, r[file]!.block!, r[file]!.content, narrativeScaffold(`Feature: ${inline(name)}`,["What user need does this feature serve?", "What invariants and edge cases matter?"]));
   }
 
   // Fully curated: seeded once, then left alone forever.
@@ -129,7 +130,7 @@ export async function renderSections(layout: Layout, scan: Scan, mined: Mined, p
   const out: Record<string, Rendered> = {
     "00-overview.md": b("overview", overview(scan, mined, projectName, layout.storePath)),
     "01-architecture.md": b("architecture", architecture(scan, mined)),
-    "02-stack.md": b("stack", stack(scan)),
+    "02-stack.md": b("stack", safe(stack(scan))),
     "03-conventions.md": b("conventions", conventionsDoc(scan, mined)),
     "04-decisions.md": b("decisions-header", decisionsHeader()),
     "07-project-brief.md": b("project-brief", safe(projectBrief(scan))),
@@ -142,7 +143,9 @@ export async function renderSections(layout: Layout, scan: Scan, mined: Mined, p
     "flow.mmd": { content: flowchart(scan) },
     "er.mmd": { content: erDiagram(scan.details.models) },
   };
-  for (const { file, name, routes } of featureGroups(scan)) out[file] = b(`feature:${name}`, `## Detected routes\n\n${facts(routes)}`);
+  // The marker is named after the file, never the raw route segment, which
+  // could carry `-->` or a newline into the marker itself.
+  for (const { file, routes } of featureGroups(scan)) out[file] = b(`feature:${file.slice("features/".length, -".md".length)}`, `## Detected routes\n\n${facts(routes)}`);
   const routeDiagram = routeFlow(scan);
   if (routeDiagram) out["request-flow.mmd"] = { content: routeDiagram };
   const packageDiagram = packageFlow(scan);
@@ -161,17 +164,17 @@ function routeFlow(scan: Scan): string {
     const found = groups.get(key) ?? []; found.push(route); groups.set(key, found);
   }
   for (const [group, routes] of groups) {
-    const gid = mermaidId(`group-${group}`); lines.push(`  ${gid}["${group} routes"]`);
+    const gid = mermaidId(`group-${group}`); lines.push(`  ${gid}["${label(group)} routes"]`);
     for (const route of routes.slice(0, 6)) {
       const source = route.source.split(" mounts ").at(-1)!;
-      const sid = mermaidId(source); lines.push(`  ${gid} --> ${sid}["${source}"]`);
+      const sid = mermaidId(source); lines.push(`  ${gid} --> ${sid}["${label(source)}"]`);
       const imports = scan.graph.files.find((f) => f.file.split("\\").join("/") === source)?.imports.filter((x) => x.startsWith(".")).slice(0, 4) ?? [];
-      for (const item of imports) lines.push(`  ${sid} --> ${mermaidId(source + item)}["${item}"]`);
+      for (const item of imports) lines.push(`  ${sid} --> ${mermaidId(source + item)}["${label(item)}"]`);
     }
   }
   for (const mount of scan.details.routeMounts.slice(0, 12)) {
-    lines.push(`  ${mermaidId(mount.source)}["${mount.source}"]`);
-    lines.push(`  ${mermaidId(mount.source)} -->|"mount ${mount.prefix}"| ${mermaidId(mount.target)}["${mount.target}"]`);
+    lines.push(`  ${mermaidId(mount.source)}["${label(mount.source)}"]`);
+    lines.push(`  ${mermaidId(mount.source)} -->|"mount ${label(mount.prefix)}"| ${mermaidId(mount.target)}["${label(mount.target)}"]`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -179,7 +182,7 @@ function routeFlow(scan: Scan): string {
 function packageFlow(scan: Scan): string {
   if (scan.details.packages.length < 2) return "";
   const lines = ["flowchart TD"];
-  for (const p of scan.details.packages.slice(0, 20)) lines.push(`  ${mermaidId(p.path)}["${p.name}<br/>${p.path}"]`);
+  for (const p of scan.details.packages.slice(0, 20)) lines.push(`  ${mermaidId(p.path)}["${label(p.name)}<br/>${label(p.path)}"]`);
   for (const p of scan.details.packages.slice(0, 20)) for (const dep of p.dependencies) {
     const target = scan.details.packages.find((x) => x.name === dep);
     if (target) lines.push(`  ${mermaidId(p.path)} --> ${mermaidId(target.path)}`);
@@ -196,7 +199,7 @@ function productContext(scan: Scan): string {
 }
 
 function progress(scan: Scan): string {
-  const markers = Object.entries(scan.details.todos).map(([area, count]) => `- ${area}: ${count} TODO/FIXME`).join("\n");
+  const markers = Object.entries(scan.details.todos).map(([area, count]) => `- ${inline(area)}: ${count} TODO/FIXME`).join("\n");
   return markers || "_No open work markers detected._";
 }
 
@@ -223,12 +226,15 @@ export function featureGroups(scan: Scan): { file: string; name: string; routes:
 }
 
 const safe = (value: string) => redact(value, { entropyWarning: false }).text;
-const fact = (x: { value: string; source: string; inferred?: boolean }) => `- ${x.value} _[${x.inferred ? "inferred from" : "source"}: \`${x.source}\`]_`;
+/** A scanned value as a code span. Every repository string goes through
+ *  this, inline() or cell() before it reaches the bank. */
+const code = (value: string) => `\`${inline(value)}\``;
+const fact = (x: { value: string; source: string; inferred?: boolean }) => `- ${inline(x.value)} _[${x.inferred ? "inferred from" : "source"}: ${code(x.source)}]_`;
 const facts = (xs: { value: string; source: string; inferred?: boolean }[]) => xs.length ? xs.map(fact).join("\n") : "_Nothing detected._";
 
 function projectBrief(scan: Scan): string {
   const d = scan.details;
-  return `## Identity\n\n${fact(d.project.name)}\n${d.project.description ? fact(d.project.description) : ""}\n${d.project.purpose ? fact(d.project.purpose) : ""}\n\n## Structure map\n\n${facts(d.structure)}\n\n## Entry points\n\n${bullets([...d.entrypoints.map((x) => `\`${x.value}\` _[source: \`${x.source}\`]_`), ...scan.graph.entrypoints.map((x) => `\`${x}\` _[source: file path]_`)])}\n\n## Monorepo packages and apps\n\n${bullets(scan.workspaces.map((x) => `\`${x}\` _[source: workspace manifest]_`))}`;
+  return `## Identity\n\n${fact(d.project.name)}\n${d.project.description ? fact(d.project.description) : ""}\n${d.project.purpose ? fact(d.project.purpose) : ""}\n\n## Structure map\n\n${facts(d.structure)}\n\n## Entry points\n\n${bullets([...d.entrypoints.map((x) => `${code(x.value)} _[source: ${code(x.source)}]_`), ...scan.graph.entrypoints.map((x) => `${code(x)} _[source: file path]_`)])}\n\n## Monorepo packages and apps\n\n${bullets(scan.workspaces.map((x) => `${code(x)} _[source: workspace manifest]_`))}`;
 }
 
 function systemPatterns(scan: Scan): string {
@@ -237,22 +243,22 @@ function systemPatterns(scan: Scan): string {
   for (const stack of scan.stacks) for (const dep of stack.deps) {
     if (/(redis|amqp|bull|kafka|sqs|stripe|aws|sendgrid|twilio|firebase|supabase|fastapi|flask|spring)/i.test(dep.name)) serviceFacts.push({ value: dep.name, source: stack.manifest });
   }
-  const models = d.models.length ? d.models.map((m) => `### ${m.name}\n\n${m.fields.map((f) => `- \`${f}\``).join("\n")}\n\n_Source: detected model definition._`).join("\n\n") : "_No data models detected._";
-  const migrations = d.migrations.map((m) => `- ${m.tool}: ${m.count}, latest \`${m.latest}\` _[source: \`${m.source}\`]_`).join("\n") || "_No migrations detected._";
-  const packages = d.packages.map((p) => `- \`${p.path}\` (${p.name}): scripts ${p.scripts.join(", ") || "none"}; dependencies ${p.dependencies.join(", ") || "none"}`).join("\n") || "_No workspace packages detected._";
+  const models = d.models.length ? d.models.map((m) => `### ${inline(m.name)}\n\n${m.fields.map((f) => `- ${code(f)}`).join("\n")}\n\n_Source: detected model definition._`).join("\n\n") : "_No data models detected._";
+  const migrations = d.migrations.map((m) => `- ${m.tool}: ${m.count}, latest ${code(m.latest)} _[source: ${code(m.source)}]_`).join("\n") || "_No migrations detected._";
+  const packages = d.packages.map((p) => `- ${code(p.path)} (${inline(p.name)}): scripts ${inline(p.scripts.join(", ")) || "none"}; dependencies ${inline(p.dependencies.join(", ")) || "none"}`).join("\n") || "_No workspace packages detected._";
   return `## HTTP routes\n\n${facts(d.routes)}\n\n## Data models\n\n${models}\n\n## Schema contracts\n\n${facts(d.schemas)}\n\n## Migration history\n\n${migrations}\n\n## Queues and jobs\n\n${facts(d.jobs)}\n\n## Feature flags\n\n${facts(d.featureFlags)}\n\n## Workspace packages\n\n${packages}\n\n## External services and frameworks\n\n${facts(serviceFacts)}\n\n## Module flow\n\n\`\`\`mermaid\n${flowchart(scan).replace(/^%%.*\n/, "")}\`\`\`\n\n## Entity relationships\n\n\`\`\`mermaid\n${erDiagram(d.models)}\`\`\``;
 }
 
 async function activeContext(layout: Layout, scan: Scan, mined: Mined): Promise<string> {
   const branch = await currentBranch();
-  const todo = Object.entries(scan.details.todos).sort((a, b) => b[1] - a[1]).map(([area, n]) => `- \`${area}\`: ${n}`).join("\n") || "_No TODO or FIXME markers detected._";
+  const todo = Object.entries(scan.details.todos).sort((a, b) => b[1] - a[1]).map(([area, n]) => `- ${code(area)}: ${n}`).join("\n") || "_No TODO or FIXME markers detected._";
   let logs: string[] = [];
   try { logs = (await Array.fromAsync(new Bun.Glob("*.md").scan({ cwd: layout.hot }))).sort().slice(-8); } catch { /* absent on first init */ }
   // The mining window is not an age; the newest commit's date is.
   const age = relativeTime(mined.newest);
-  const label = age ? `git history, newest commit ${age}` : "git history";
-  const hot = mined.churn.slice(0, 10).map((x) => `- \`${x.path}\`: ${x.commits} commits _[source: ${label}]_`).join("\n") || "_No git activity detected._";
-  return `## Current branch\n\n- \`${branch}\` _[source: git]_\n\n## Open work markers\n\n${todo}\n\n## Recent task logs\n\n${bullets(logs.map((x) => `\`${x}\` _[source: ${layout.storePath}/logs/hot]_`))}\n\n## Activity\n\n${hot}\n\nContributors: ${mined.authors.length} named contributors in the scanned history. _[source: git author names; emails excluded]_\n\nRecent commit subjects:\n\n${bullets(mined.messageStyle.sampleSubjects.map((x) => `\`${x}\` _[source: git log]_`))}`;
+  const source = age ? `git history, newest commit ${age}` : "git history";
+  const hot = mined.churn.slice(0, 10).map((x) => `- ${code(x.path)}: ${x.commits} commits _[source: ${source}]_`).join("\n") || "_No git activity detected._";
+  return `## Current branch\n\n- ${code(branch)} _[source: git]_\n\n## Open work markers\n\n${todo}\n\n## Recent task logs\n\n${bullets(logs.map((x) => `${code(x)} _[source: ${layout.storePath}/logs/hot]_`))}\n\n## Activity\n\n${hot}\n\nContributors: ${mined.authors.length} named contributors in the scanned history. _[source: git author names; emails excluded]_\n\nRecent commit subjects:\n\n${bullets(mined.messageStyle.sampleSubjects.map((x) => `${code(x)} _[source: git log]_`))}`;
 }
 
 function security(scan: Scan): string {
@@ -264,7 +270,7 @@ async function memoryIndex(layout: Layout, mode: RulesMode): Promise<string> {
   try { names = (await Array.fromAsync(new Bun.Glob("**/*.{md,mmd}").scan({ cwd: layout.bank }))).sort().filter((x) => x !== "memory-index.md"); } catch { /* first write */ }
   const summaries: Record<string, string> = { "00-overview.md": mode === "lean" ? "Operating rules and repository shape. Read it first." : "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, contracts, migrations, and diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "11-product-context.md": "Users, problems, key flows, success criteria, and scanned evidence.", "12-progress.md": "Current work, next steps, blockers, and open markers.", "13-errors.md": "Durable failures, fixes, and pitfalls for future changes.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped detected-model entity relationship diagram.", "request-flow.mmd": "Capped HTTP route-group to imported-module flows.", "packages.mmd": "Workspace package and app dependency graph." };
   const rows: string[] = [];
-  for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); const summary = summaries[name] ?? (name.startsWith("features/") ? "Detected routes and narrative for one feature area." : "Repository memory."); rows.push(`| \`${name}\` | ${summary} | ~${Math.ceil(body.length / 4)} |`); }
+  for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); const summary = summaries[name] ?? (name.startsWith("features/") ? "Detected routes and narrative for one feature area." : "Repository memory."); rows.push(`| \`${cell(name)}\` | ${summary} | ~${Math.ceil(body.length / 4)} |`); }
   const always = await Bun.file(join(layout.bank, "00-overview.md")).text();
   const loaded = mode === "lean"
     ? `Nothing here is imported automatically. Start with \`00-overview.md\`, currently ~${Math.ceil(always.length / 4)} tokens; everything below is on demand.`
@@ -300,7 +306,7 @@ async function matchOverviewLede(path: string, mode: RulesMode): Promise<void> {
 }
 
 function seedOverview(name: string, iv: Interview, seed: boolean, mode: RulesMode) {
-  const head = `# ${name}\n\n${OVERVIEW_LEDE[mode]}\n\n`;
+  const head = `# ${inline(name)}\n\n${OVERVIEW_LEDE[mode]}\n\n`;
   if (!seed) return head;
   return `${head}## What this is\n\n${orTodo(iv.what, "Two sentences: what this does, and for what.")}\n\n## Who uses it\n\n${orTodo(iv.who, "Internal service, public API, CLI, library.")}\n\n## Before you change anything\n\n${iv.dontTouch.trim() ? `**Do not touch:** ${iv.dontTouch.trim()}` : `${TODO}\n_What should nobody touch without asking? This is the highest-value line in the bank._`}\n\n${iv.breaks.trim() ? `**What newcomers break first:** ${iv.breaks.trim()}\n\n` : ""}`;
 }
@@ -322,7 +328,7 @@ function seedGotchas(iv: Interview, mined: Mined) {
   if (iv.deploy.trim()) lines.push(`## Deployment`, ``, iv.deploy.trim(), ``);
   const churny = mined.churn[0];
   if (churny && churny.commits > 20) {
-    lines.push(`## Churn`, ``, `\`${churny.path}\` has ${churny.commits} commits in the last year, more than`, `anywhere else. High churn is either the heart of the product or an area`, `that keeps being got wrong. Worth knowing which.`, ``);
+    lines.push(`## Churn`, ``, `${code(churny.path)} has ${churny.commits} commits in the last year, more than`, `anywhere else. High churn is either the heart of the product or an area`, `that keeps being got wrong. Worth knowing which.`, ``);
   }
   if (lines.length <= 5) lines.push(TODO, ``);
   return lines.join("\n");
@@ -335,7 +341,7 @@ function overview(scan: Scan, mined: Mined, name: string, store: string): string
   const langs = Object.entries(scan.graph.languages)
     .filter(([l]) => !["Markdown", "YAML"].includes(l))
     .sort((a, b) => b[1] - a[1]).slice(0, 4).map(([l]) => l).join(", ");
-  const mods = scan.graph.modules.slice(0, 6).map((m) => `\`${m.name}\``).join(", ");
+  const mods = scan.graph.modules.slice(0, 6).map((m) => code(m.name)).join(", ");
 
   return `## Shape of the code
 
@@ -367,13 +373,13 @@ If anything you learn contradicts this bank, update the bank.`;
 
 function architecture(scan: Scan, mined: Mined): string {
   const rows = scan.graph.modules.slice(0, 20).map((m) => {
-    const deps = m.dependsOn.length ? m.dependsOn.map((d) => `\`${d}\``).join(", ") : "-";
+    const deps = m.dependsOn.length ? m.dependsOn.map((d) => `\`${cell(d)}\``).join(", ") : "-";
     const churn = mined.churn.find((c) => c.path === m.name)?.commits ?? 0;
-    return `| \`${m.name}\` | ${m.files} | ${deps} | ${m.dependedOnBy} | ${churn} |`;
+    return `| \`${cell(m.name)}\` | ${m.files} | ${deps} | ${m.dependedOnBy} | ${churn} |`;
   }).join("\n");
 
-  const hot = mined.churn.slice(0, 5).map((c) => `\`${c.path}\` (${c.commits})`).join(", ");
-  const owners = mined.owners.slice(0, 8).map((o) => `| \`${o.path}\` | ${o.author} | ${o.share}% |`).join("\n");
+  const hot = mined.churn.slice(0, 5).map((c) => `${code(c.path)} (${c.commits})`).join(", ");
+  const owners = mined.owners.slice(0, 8).map((o) => `| \`${cell(o.path)}\` | ${cell(o.author)} | ${o.share}% |`).join("\n");
 
   return `## Module map
 
@@ -381,28 +387,28 @@ function architecture(scan: Scan, mined: Mined): string {
 |---|---:|---|---:|---:|
 ${rows || "| _no modules detected_ | | | | |"}
 
-${scan.graph.entrypoints.length ? `**Entry points:** ${scan.graph.entrypoints.map((e) => `\`${e}\``).join(", ")}` : ""}
+${scan.graph.entrypoints.length ? `**Entry points:** ${scan.graph.entrypoints.map(code).join(", ")}` : ""}
 
 ${hot ? `**Where the work happens:** ${hot}. Churn is the honest signal for which parts of this repo are actually alive.` : ""}
 
 ${owners ? `## Who to ask\n\n| Area | Most commits | Share |\n|---|---|---:|\n${owners}` : ""}
 
-${scan.workspaces.length ? `## Workspaces\n\nThis is a monorepo: ${scan.workspaces.map((w) => `\`${w}\``).join(", ")}.\nv1 keeps one bank at the repository root. Per-package banks are a later change.` : ""}
+${scan.workspaces.length ? `## Workspaces\n\nThis is a monorepo: ${scan.workspaces.map(code).join(", ")}.\nv1 keeps one bank at the repository root. Per-package banks are a later change.` : ""}
 
-${scan.graph.envVars.length ? `## Environment\n\n${bullets(scan.graph.envVars.slice(0, 30).map((v) => `\`${v}\``))}` : ""}`;
+${scan.graph.envVars.length ? `## Environment\n\n${bullets(scan.graph.envVars.slice(0, 30).map(code))}` : ""}`;
 }
 
 function stack(scan: Scan): string {
   if (!scan.stacks.length) return `_No manifests detected._`;
   const parts = scan.stacks.map((s) => {
-    const top = s.deps.filter((d) => !d.dev).slice(0, 14).map((d) => `\`${d.name}@${d.version}\``).join(", ");
-    const dev = s.deps.filter((d) => d.dev).slice(0, 10).map((d) => `\`${d.name}\``).join(", ");
-    const scripts = Object.entries(s.scripts).slice(0, 12).map(([k, v]) => `| \`${k}\` | \`${v}\` |`).join("\n");
+    const top = s.deps.filter((d) => !d.dev).slice(0, 14).map((d) => code(`${d.name}@${d.version}`)).join(", ");
+    const dev = s.deps.filter((d) => d.dev).slice(0, 10).map((d) => code(d.name)).join(", ");
+    const scripts = Object.entries(s.scripts).slice(0, 12).map(([k, v]) => `| \`${cell(k)}\` | \`${cell(String(v))}\` |`).join("\n");
     const grouped = Object.entries(Object.groupBy(s.deps, (d) => dependencyRole(d.name)))
-      .map(([role, ds]) => `- **${role}:** ${ds!.slice(0, 12).map((d) => `\`${d.name}\``).join(", ")}`).join("\n");
+      .map(([role, ds]) => `- **${role}:** ${ds!.slice(0, 12).map((d) => code(d.name)).join(", ")}`).join("\n");
     return `### ${s.ecosystem}
 
-Declared in \`${s.manifest}\`${s.name ? ` as \`${s.name}\`` : ""}${s.runtimeVersion ? `, ${s.runtimeVersion}` : ""}.
+Declared in \`${s.manifest}\`${s.name ? ` as ${code(s.name)}` : ""}${s.runtimeVersion ? `, ${inline(String(s.runtimeVersion))}` : ""}.
 
 ${top ? `**Runtime dependencies:** ${top}` : ""}
 ${dev ? `\n**Development:** ${dev}` : ""}
@@ -430,15 +436,15 @@ function dependencyRole(name: string): string {
  *  appear in 09-active-context.md instead. */
 function conventionsDoc(scan: Scan, mined: Mined): string {
   const tools = scan.conventions.map((c) => {
-    const notes = c.notes.length ? `: ${c.notes.join("; ")}` : "";
+    const notes = c.notes.length ? `: ${inline(c.notes.join("; "))}` : "";
     return `- **${c.tool}** via \`${c.file}\`${notes}`;
   }).join("\n");
 
   const style = mined.messageStyle;
   const commitNote = style.conventional
-    ? `Commits follow Conventional Commits. Most used: ${style.prefixes.slice(0, 6).map((p) => `\`${p.prefix}\``).join(", ")}.`
+    ? `Commits follow Conventional Commits. Most used: ${style.prefixes.slice(0, 6).map((p) => code(p.prefix)).join(", ")}.`
     : style.prefixes.length
-      ? `Commit subjects commonly start with ${style.prefixes.slice(0, 5).map((p) => `\`${p.prefix}\``).join(", ")}.`
+      ? `Commit subjects commonly start with ${style.prefixes.slice(0, 5).map((p) => code(p.prefix)).join(", ")}.`
       : `No consistent commit message convention detected.`;
 
   return `## Tooling
@@ -466,7 +472,7 @@ function flowchart(scan: Scan): string {
   const mods = scan.graph.modules.slice(0, 14);
   const idOf = new Map<string, string>();
   mods.forEach((m, i) => idOf.set(m.name, `m${i}`));
-  const nodes = mods.map((m) => `  ${idOf.get(m.name)}["${m.name}<br/><small>${m.files} files</small>"]`);
+  const nodes = mods.map((m) => `  ${idOf.get(m.name)}["${label(m.name)}<br/><small>${m.files} files</small>"]`);
   const edges: string[] = [];
   for (const m of mods) {
     for (const d of m.dependsOn) {

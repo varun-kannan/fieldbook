@@ -34,7 +34,14 @@ export type Entry = {
   closed: boolean;
   promoted_to: string;
   body: string;
+  /** Frontmatter keys fieldbook does not use, kept verbatim on rewrite. */
+  extra?: fm.Front;
+  /** A `durable` value that is not a recognizable boolean, kept as written.
+   *  Such an entry is never pruned: its owner meant something by it. */
+  durableRaw?: unknown;
 };
+
+const KNOWN = new Set(["id", "title", "branch", "author", "date", "commits", "files", "diff_stat", "tags", "origin", "durable", "enriched", "closed", "promoted_to"]);
 
 const ID_CHARS = "abcdefghijkmnpqrstuvwxyz23456789"; // no look-alikes
 
@@ -71,7 +78,11 @@ function toEntry(path: string, text: string): Entry {
   const { front, body } = fm.parse(text);
   const stat = (front.diff_stat ?? {}) as Record<string, unknown>;
   const origin = fm.str(front, "origin", "witnessed");
+  const extra = Object.fromEntries(Object.entries(front).filter(([k]) => !KNOWN.has(k) && k !== "_malformed"));
+  const durable = fm.boolValue(front.durable);
   return {
+    ...(Object.keys(extra).length ? { extra } : {}),
+    ...(durable === null && front.durable !== undefined && front.durable !== null ? { durableRaw: front.durable } : {}),
     path,
     id: fm.str(front, "id"),
     title: fm.str(front, "title"),
@@ -83,7 +94,7 @@ function toEntry(path: string, text: string): Entry {
     diff_stat: { added: Number(stat.added) || 0, removed: Number(stat.removed) || 0 },
     tags: fm.list(front, "tags"),
     origin: origin === "inferred" ? "inferred" : "witnessed",
-    durable: fm.bool(front, "durable"),
+    durable: durable ?? false,
     enriched: fm.bool(front, "enriched"),
     closed: fm.bool(front, "closed"),
     promoted_to: fm.str(front, "promoted_to"),
@@ -93,19 +104,24 @@ function toEntry(path: string, text: string): Entry {
 
 export function serializeEntry(e: Omit<Entry, "path">): string {
   const front: fm.Front = {
+    ...e.extra,
     id: e.id, title: e.title, branch: e.branch, author: e.author, date: e.date,
     commits: e.commits, files: e.files,
     diff_stat: { added: e.diff_stat.added, removed: e.diff_stat.removed },
-    tags: e.tags, origin: e.origin, durable: e.durable, enriched: e.enriched,
+    tags: e.tags, origin: e.origin, durable: e.durableRaw !== undefined && !e.durable ? e.durableRaw : e.durable, enriched: e.enriched,
   };
   if (e.closed) front.closed = true;
   if (e.promoted_to) front.promoted_to = e.promoted_to;
   return fm.compose(front, e.body);
 }
 
+/** Write an entry, unless the file already says exactly this: a rewrite
+ *  that changes nothing still dirties the tree for every editor watching. */
 export async function write(e: Entry): Promise<void> {
+  const text = serializeEntry(e);
+  try { if ((await Bun.file(e.path).text()) === text) return; } catch { /* new entry */ }
   await mkdir(join(e.path, ".."), { recursive: true });
-  await atomicWrite(e.path, serializeEntry(e));
+  await atomicWrite(e.path, text);
 }
 
 export async function read(path: string): Promise<Entry | null> {

@@ -124,8 +124,11 @@ export async function build(root: string, files: string[]): Promise<Graph> {
     if (!isCode(lang)) continue;
 
     let code: string;
-    try { code = await Bun.file(abs).text(); } catch { continue; }
-    if (code.length > 600_000) continue;
+    try {
+      const f = Bun.file(abs);
+      if (f.size > 600_000) continue;
+      code = await f.text();
+    } catch { continue; }
 
     for (const re of ENV_RE) for (const m of code.matchAll(re)) if (m[1]) envVars.add(m[1]);
 

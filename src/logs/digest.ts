@@ -8,11 +8,15 @@ import type { Layout } from "../paths.ts";
 import type { Entry } from "./entry.ts";
 import * as blocks from "../util/blocks.ts";
 import { atomicWrite, withLock } from "../util/fs.ts";
+import { inline } from "../util/text.ts";
 
+/** One rollup line. Every value comes from a hand-editable entry, so each
+ *  is flattened to one line: a newline in a title would start a heading or
+ *  a block marker of its own. */
 export function digestLine(e: Entry): string {
-  const sha = e.commits[0] ? `\`${e.commits[0]}\` ` : "";
-  const title = e.title || firstSentence(e.body) || e.id;
-  const ptr = e.promoted_to ? ` → ${e.promoted_to}` : "";
+  const sha = e.commits[0] ? `\`${inline(e.commits[0])}\` ` : "";
+  const title = inline(e.title || firstSentence(e.body) || e.id);
+  const ptr = e.promoted_to ? ` → ${inline(e.promoted_to)}` : "";
   const flag = e.origin === "inferred" ? " _(inferred)_" : "";
   return `- ${sha}${title}${ptr}${flag}`;
 }
@@ -67,8 +71,8 @@ async function promoteLocked(layout: Layout, e: Entry): Promise<{ adr: string; p
   const date = (e.date || new Date().toISOString()).slice(0, 10);
 
   const parts = [
-    `### ${adr}: ${e.title || e.id}`,
-    `**Status:** active, promoted from ${e.id}${e.commits[0] ? ` (\`${e.commits[0]}\`)` : ""} on ${date}`,
+    `### ${adr}: ${inline(e.title || e.id)}`,
+    `**Status:** active, promoted from ${inline(e.id)}${e.commits[0] ? ` (\`${inline(e.commits[0])}\`)` : ""} on ${inline(date)}`,
   ];
   if (why) parts.push(why);
   if (decisions) parts.push(decisions);

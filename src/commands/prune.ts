@@ -11,12 +11,13 @@
 import { unlink } from "node:fs/promises";
 import { relative } from "node:path";
 import { requireLayout, type Layout } from "../paths.ts";
-import { load } from "../config.ts";
+import { loadChecked } from "../config.ts";
+import { inline } from "../util/text.ts";
 import * as entryMod from "../logs/entry.ts";
 import type { Entry } from "../logs/entry.ts";
 import * as digest from "../logs/digest.ts";
 import * as indexer from "../indexer.ts";
-import { heading, say, ok, warn, table, c, choose, confirm, isTTY, closePrompt } from "../util/term.ts";
+import { heading, say, ok, warn, fail, table, c, choose, confirm, isTTY, closePrompt } from "../util/term.ts";
 import { withLock } from "../util/fs.ts";
 
 type Outcome = "keep" | "promote" | "digest" | "drop";
@@ -27,19 +28,26 @@ export async function prune(argv: string[]): Promise<number> {
 }
 
 async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
-  const cfg = await load(layout);
+  const { cfg, error } = await loadChecked(layout);
+  // Pruning deletes logs. With the retention settings unreadable, the
+  // 30-day default could delete logs the user chose to keep for longer.
+  if (error) { fail(`${error} Prune deletes logs, so it does not run on defaults; fix the file first.`); return 1; }
   const dryRun = argv.includes("--dry-run") || argv.includes("-n");
   const autoOnly = argv.includes("--auto");
   const days = flagNumber(argv, "--days") ?? cfg.retention.hot_days;
 
   const cutoff = Date.now() - days * 864e5;
   const all = await entryMod.listHot(layout);
-  const expiring = all.filter((e) => {
+  const past = all.filter((e) => {
     const t = Date.parse(e.date || "");
     return Number.isFinite(t) && t < cutoff;
   });
+  // An entry whose durable flag cannot be read is left exactly as it is.
+  const unclear = past.filter((e) => e.durableRaw !== undefined);
+  const expiring = past.filter((e) => e.durableRaw === undefined);
 
   heading("fieldbook prune");
+  if (unclear.length) warn(`${unclear.length} expiring ${unclear.length === 1 ? "entry has" : "entries have"} a durable value that is not true or false (${unclear.map((e) => inline(e.id)).slice(0, 3).join(", ")}). Left hot; \`fieldbook doctor\` lists them.`);
   if (!expiring.length) {
     ok(`Nothing past ${days} days. ${all.length} ${all.length === 1 ? "entry" : "entries"} in hot.`);
     return 0;
@@ -67,7 +75,7 @@ async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
   if (dryRun) {
     say("");
     say(c.gray("Dry run. Nothing was written."));
-    for (const e of expiring) say(`  ${e.durable ? c.yellow("durable") : c.gray("routine")}  ${e.id}  ${e.title || "(untitled)"}`);
+    for (const e of expiring) say(`  ${e.durable ? c.yellow("durable") : c.gray("routine")}  ${inline(e.id)}  ${inline(e.title) || "(untitled)"}`);
     return 0;
   }
 
@@ -109,12 +117,14 @@ async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
 
 async function review(e: Entry): Promise<Outcome> {
   say("");
-  say(`${c.bold(e.title || e.id)}  ${c.gray(e.id)}`);
-  say(c.gray(`  ${(e.date || "").slice(0, 10)}, ${e.commits.join(", ") || "no commits"}, ${e.origin}`));
+  // Entries are committed files; what they hold is shown, never executed
+  // by the terminal.
+  say(`${c.bold(inline(e.title || e.id))}  ${c.gray(inline(e.id))}`);
+  say(c.gray(`  ${inline((e.date || "").slice(0, 10))}, ${inline(e.commits.join(", ")) || "no commits"}, ${e.origin}`));
   const why = digest.section(e.body, "Why");
   const decisions = digest.section(e.body, "Decisions");
-  if (why) say(`  ${indent(why, 90)}`);
-  if (decisions) say(c.gray(`  ${indent(decisions, 140)}`));
+  if (why) say(`  ${indent(inline(why), 90)}`);
+  if (decisions) say(c.gray(`  ${indent(inline(decisions), 140)}`));
 
   return choose<Outcome>(
     "What happens to it?",

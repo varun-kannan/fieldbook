@@ -3,24 +3,65 @@
  *  Hooks call the binary by absolute path, never through a package
  *  runner. That cost lands on every single commit, and a commit that
  *  waits on package resolution or a network round-trip is a hook people
- *  remove. An existing hook is wrapped, not replaced. */
-import { join } from "node:path";
-import { mkdir, chmod, stat, realpath, rename, rm } from "node:fs/promises";
+ *  remove. An existing hook is kept: a shell hook is wrapped, and any
+ *  other (Python, Node, a binary, a symlink) is moved aside and called. */
+import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { mkdir, chmod, lstat, stat, realpath, rename, rm } from "node:fs/promises";
 import { git } from "../util/sh.ts";
 import { binPath, STORE, validateStore } from "../paths.ts";
 import * as blocks from "../util/blocks.ts";
-import { atomicWrite } from "../util/fs.ts";
+import { assertNoLinks, atomicWrite } from "../util/fs.ts";
 
 export const HOOKS = ["prepare-commit-msg", "post-commit"] as const;
 export type HookName = (typeof HOOKS)[number];
 
-export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged"; path: string };
+export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged" | "skipped"; path: string };
 
+/** Where the original of a hook that cannot be wrapped is kept. */
+export const ORIGINAL = ".fieldbook-orig";
+
+/** The directory git runs hooks from. `--git-path` applies core.hooksPath
+ *  and, in a linked worktree, the common git directory, where a worktree's
+ *  own `.git/worktrees/<name>/hooks` would never run. */
 export async function hooksDir(root: string): Promise<string> {
-  const configured = await git("-C", root, "config", "--get", "core.hooksPath");
-  const gitDir = (await git("-C", root, "rev-parse", "--git-dir")) || ".git";
-  const base = gitDir.startsWith("/") ? gitDir : join(root, gitDir);
-  return configured ? (configured.startsWith("/") ? configured : join(root, configured)) : join(base, "hooks");
+  const path = (await git("-C", root, "rev-parse", "--git-path", "hooks")) || join(".git", "hooks");
+  return isAbsolute(path) ? path : join(root, path);
+}
+
+async function lstatOrNull(path: string) {
+  try { return await lstat(path); } catch { return null; }
+}
+
+/** A hook's text when it is a regular file; "" for a link or anything else. */
+async function hookText(path: string): Promise<string> {
+  return (await lstatOrNull(path))?.isFile() ? Bun.file(path).text() : "";
+}
+
+const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash"]);
+
+/** Whether a hook's body can run inside an sh subshell: no shebang (git
+ *  runs it with sh) or a shebang naming a POSIX-family shell. */
+export function isShellHook(text: string): boolean {
+  if (!text.startsWith("#!")) return true;
+  const words = text.slice(2, text.indexOf("\n") === -1 ? undefined : text.indexOf("\n")).trim().split(/\s+/);
+  let program = basename(words[0] ?? "");
+  if (program === "env") program = basename(words.slice(1).find((w) => !w.startsWith("-")) ?? "");
+  return SHELLS.has(program);
+}
+
+/** A hook that runs the moved-aside original with the same arguments and
+ *  stdin, then fieldbook, and exits with the original's status. Git never
+ *  runs a hook that is not executable, so neither does this. */
+function callOriginal(hook: HookName, managed: string): string {
+  return [
+    "#!/bin/sh",
+    `fieldbook_original="$(dirname "$0")/${hook}${ORIGINAL}"`,
+    "fieldbook_status=0",
+    `if [ -x "$fieldbook_original" ]; then "$fieldbook_original" "$@"; fieldbook_status=$?; fi`,
+    managed,
+    `exit "$fieldbook_status"`,
+    "",
+  ].join("\n");
 }
 
 /** The command a hook runs. Resolution order is deliberate: the installed
@@ -50,23 +91,38 @@ export async function install(root: string, store = STORE, opts: { existingOnly?
   // validate it already; checking here too means no caller can forget.
   store = await validateStore(root, store);
   const dir = await hooksDir(root);
+  // A hooks directory inside the working tree (core.hooksPath) is
+  // repository content, and must not lead out of it through a link.
+  const rel = relative(root, dir);
+  if (rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) await assertNoLinks(root, dir, "dir");
   await mkdir(dir, { recursive: true });
   const bin = binPath();
   const out: HookResult[] = [];
 
   for (const hook of HOOKS) {
     const path = join(dir, hook);
-    const f = Bun.file(path);
-    const had = await f.exists();
-    const existing = had ? await f.text() : "";
+    const info = await lstatOrNull(path);
+    const had = info !== null;
+    const existing = await hookText(path);
     const m = blocks.markers(`hook:${hook}`, "hash");
     if (opts.existingOnly && !blocks.has(existing, m)) continue;
 
     let next: string;
     if (blocks.has(existing, m)) {
       next = blocks.upsert(existing, m, script(hook, bin, store));
-    } else if (!had || !existing.trim()) {
+    } else if (!had || (info.isFile() && !existing.trim())) {
       next = blocks.upsert("#!/bin/sh\n", m, script(hook, bin, store));
+    } else if (!info.isFile() || !isShellHook(existing)) {
+      // Wrapping only works for sh syntax, and rewriting a symlink would
+      // replace it (or write through it). The original moves aside as it
+      // is, link or file, and the new hook calls it.
+      const original = `${path}${ORIGINAL}`;
+      if ((!info.isFile() && !info.isSymbolicLink()) || (await lstatOrNull(original))) { out.push({ hook, action: "skipped", path }); continue; }
+      await rename(path, original);
+      await atomicWrite(path, callOriginal(hook, blocks.upsert("", m, script(hook, bin, store)).trim()));
+      await chmod(path, 0o755);
+      out.push({ hook, action: "wrapped", path });
+      continue;
     } else {
       const base = existing.startsWith("#!") ? existing : `#!/bin/sh\n${existing}`;
       const newline = base.indexOf("\n");
@@ -90,9 +146,7 @@ export async function missing(root: string): Promise<{ hook: HookName; path: str
   const out: { hook: HookName; path: string }[] = [];
   for (const hook of HOOKS) {
     const path = join(dir, hook);
-    const file = Bun.file(path);
-    const text = (await file.exists()) ? await file.text() : "";
-    if (!blocks.has(text, blocks.markers(`hook:${hook}`, "hash"))) out.push({ hook, path });
+    if (!blocks.has(await hookText(path), blocks.markers(`hook:${hook}`, "hash"))) out.push({ hook, path });
   }
   return out;
 }
@@ -107,9 +161,7 @@ export async function state(root: string): Promise<HookState[]> {
   const out: HookState[] = [];
   for (const hook of HOOKS) {
     const path = join(dir, hook);
-    const file = Bun.file(path);
-    const text = (await file.exists()) ? await file.text() : "";
-    const block = blocks.read(text, blocks.markers(`hook:${hook}`, "hash"));
+    const block = blocks.read(await hookText(path), blocks.markers(`hook:${hook}`, "hash"));
     if (block === null) { out.push({ hook, path, installed: false, store: null }); continue; }
     out.push({ hook, path, installed: true, store: /--store "([^"]+)"/.exec(block)?.[1] ?? STORE });
   }
@@ -121,13 +173,14 @@ export async function uninstall(root: string): Promise<string[]> {
   const removed: string[] = [];
   for (const hook of HOOKS) {
     const path = join(dir, hook);
-    const f = Bun.file(path);
-    if (!(await f.exists())) continue;
-    const text = await f.text();
+    const text = await hookText(path);
     const m = blocks.markers(`hook:${hook}`, "hash");
     if (!blocks.has(text, m)) continue;
-    const next = blocks.remove(text, m);
-    await atomicWrite(path, next);
+    const original = `${path}${ORIGINAL}`;
+    // A hook that only calls a moved-aside original gets the original back,
+    // exactly as it was: same bytes, same mode, still a link if it was one.
+    if (text.includes(`${hook}${ORIGINAL}`) && (await lstatOrNull(original))) await rename(original, path);
+    else await atomicWrite(path, blocks.remove(text, m));
     removed.push(path);
   }
   return removed;

@@ -7,15 +7,17 @@
  *  Nothing in this file is ever allowed to fail a commit. Every path
  *  returns quietly. A hook that blocks a commit is a hook that gets
  *  deleted, and a deleted hook records nothing at all. */
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { storeLayout, findRoot, STORE, type Layout } from "../paths.ts";
 import { load } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
-import { currentBranch, commitInfo } from "../util/sh.ts";
+import { currentBranch, commitInfo, git } from "../util/sh.ts";
 import { redact } from "../redact.ts";
 import { isEnriched } from "../logs/digest.ts";
 import { c } from "../util/term.ts";
-import { atomicWrite, withLock } from "../util/fs.ts";
+import { atomicWrite, LockTimeout, withLock } from "../util/fs.ts";
+import { inline } from "../util/text.ts";
 
 const TRAILER = "Fieldbook-Task";
 
@@ -87,12 +89,59 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
 export async function postCommit(): Promise<void> {
   const ctx = await resolve();
   if (!ctx) return;
-  await withLock(ctx.layout.store, () => postCommitLocked(ctx.layout));
+  const { layout } = ctx;
+  const sha = await git("rev-parse", "HEAD");
+  const branch = await currentBranch();
+  try {
+    // A short wait: a commit made during a long sync must not stall for
+    // the full lock timeout, and is queued rather than dropped.
+    await withLock(layout.store, async () => {
+      await recordQueued(layout);
+      await postCommitLocked(layout, "HEAD", branch);
+    }, { timeoutMs: HOOK_LOCK_MS });
+  } catch (error) {
+    if (!(error instanceof LockTimeout) || !SHA.test(sha)) throw error;
+    await enqueue(layout, sha, branch);
+    note(`the store is busy; queued ${sha.slice(0, 7)} for the next commit or sync to record`);
+  }
 }
 
-async function postCommitLocked(layout: Layout): Promise<void> {
+const HOOK_LOCK_MS = 1_000;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const QUEUED = /^(\d+)-([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
 
-  const raw = await commitInfo("HEAD");
+/** Commits waiting for the lock live under the git directory, so they
+ *  are never part of the tree, never committed, and per worktree. */
+async function queueDir(root: string): Promise<string | null> {
+  const path = await git("-C", root, "rev-parse", "--git-path", "fieldbook-queue");
+  return path ? (isAbsolute(path) ? path : join(root, path)) : null;
+}
+
+async function enqueue(layout: Layout, sha: string, branch: string): Promise<void> {
+  const dir = await queueDir(layout.root);
+  if (dir) await atomicWrite(join(dir, `${Date.now()}-${sha}`), JSON.stringify({ branch }));
+}
+
+/** Record the commits queued while another process held the lock, oldest
+ *  first. The caller holds the lock. */
+export async function recordQueued(layout: Layout): Promise<number> {
+  const dir = await queueDir(layout.root);
+  if (!dir) return 0;
+  let names: string[];
+  try { names = await readdir(dir); } catch { return 0; }
+  const queued = names.map((name) => QUEUED.exec(name)).filter((m) => m !== null).sort((a, b) => Number(a[1]) - Number(b[1]) || a[2]!.localeCompare(b[2]!));
+  for (const [name, , sha] of queued) {
+    const path = join(dir, name);
+    let branch = "";
+    try { const value = JSON.parse(await readFile(path, "utf8")) as { branch?: unknown }; if (typeof value.branch === "string") branch = value.branch; } catch { /* branch unknown */ }
+    await rm(path, { force: true });
+    await postCommitLocked(layout, sha!, branch || await currentBranch());
+  }
+  return queued.length;
+}
+
+async function postCommitLocked(layout: Layout, ref: string, branch: string): Promise<void> {
+  const raw = await commitInfo(ref);
   if (!raw) return;
 
   // fieldbook's own store is not part of the change being recorded.
@@ -103,15 +152,17 @@ async function postCommitLocked(layout: Layout): Promise<void> {
 
   const cfg = await load(layout);
   const taskId = taskFromMessage(info.message);
-  const branch = await currentBranch();
 
   if (taskId) {
     const e = await entryMod.byId(layout, taskId);
+    // Recording the same commit again (a rerun, a replayed queue) would
+    // count its diff twice.
+    if (e?.commits.includes(info.sha.slice(0, 7))) return;
     if (e) {
       e.commits = [...new Set([...e.commits, info.sha.slice(0, 7)])];
       e.files = [...new Set([...e.files, ...info.files])].slice(0, 60);
       e.diff_stat = { added: e.diff_stat.added + info.added, removed: e.diff_stat.removed + info.removed };
-      if (!e.title) e.title = safeCommitText(info.subject, cfg.redaction.enabled);
+      if (!e.title) e.title = inline(safeCommitText(info.subject, cfg.redaction.enabled));
       if (!e.author) e.author = info.author;
       if (!e.branch) e.branch = branch;
       if (cfg.redaction.enabled) {
@@ -140,10 +191,11 @@ async function writeSkeleton(
 ): Promise<void> {
   const id = entryMod.newId();
   const base = entryMod.blank(id);
+  const subject = inline(safeCommitText(info.subject, redactOn));
   const body = [
     "## What changed",
     "",
-    safeCommitText(info.subject, redactOn),
+    subject,
     "",
     "## Why",
     "",
@@ -161,7 +213,7 @@ async function writeSkeleton(
   const e: entryMod.Entry = {
     ...base,
     path: join(layout.hot, entryMod.fileNameFor(id, info.date || new Date())),
-    title: safeCommitText(info.subject, redactOn),
+    title: subject,
     branch,
     author: info.author,
     date: info.date || new Date().toISOString(),
@@ -170,6 +222,9 @@ async function writeSkeleton(
     diff_stat: { added: info.added, removed: info.removed },
     origin: "inferred",
     enriched: false,
+    // Closed, so the next commit on the branch does not attach itself to a
+    // skeleton nobody opened; each unrecorded commit gets its own.
+    closed: true,
     body,
   };
   await entryMod.write(e);

@@ -1,6 +1,6 @@
 /** Where everything lives. */
 import { join, posix, win32, isAbsolute } from "node:path";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { repoRoot } from "./util/sh.ts";
 import { die } from "./util/term.ts";
@@ -70,7 +70,9 @@ export async function validateStore(root: string, value: string): Promise<string
   if (!norm || parts.some((p) => p === "." || p === "") || !SAFE_STORE.test(norm)) {
     throw new Error(`Store path "${value}" may use only letters, digits, ".", "-", "_" and "/", and must name a subdirectory.`);
   }
-  if (parts[0] === ".git") throw new Error("Store path must not be inside .git.");
+  // Case-insensitive filesystems (APFS, NTFS) treat .GIT as .git.
+  if (parts[0]!.toLowerCase() === ".git") throw new Error("Store path must not be inside .git.");
+  if (norm.startsWith("-")) throw new Error(`Store path "${value}" must not start with "-", which reads as a flag in the git hooks.`);
 
   let current = root;
   for (const [i, part] of parts.entries()) {
@@ -104,9 +106,32 @@ export function layoutFor(root: string, storePath = STORE): Layout {
   };
 }
 
-/** The layout for the requested store, validated. */
+/** Refuse a store that holds a symlink or anything other than files and
+ *  directories, at any depth. A store can arrive in a clone, and a link
+ *  in it (bank/ pointing elsewhere, a log file pointing at a secret)
+ *  would send every later write, or read, outside the repository. */
+export async function assertStoreTree(store: string, storePath: string): Promise<void> {
+  const visit = async (dir: string, rel: string): Promise<void> => {
+    let items;
+    try { items = await readdir(dir, { withFileTypes: true }); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    for (const item of items) {
+      const at = `${rel}/${item.name}`;
+      if (item.isSymbolicLink()) throw new Error(`The store contains a symlink at ${at}. fieldbook will not read or write through it; replace it with a real file or directory.`);
+      if (item.isDirectory()) await visit(join(dir, item.name), at);
+      else if (!item.isFile()) throw new Error(`The store contains ${at}, which is not a regular file or directory. Remove it and run again.`);
+    }
+  };
+  await visit(store, storePath);
+}
+
+/** The layout for the requested store, validated, its contents included. */
 export async function storeLayout(root: string, argv: string[] = []): Promise<Layout> {
-  return layoutFor(root, await validateStore(root, requestedStore(argv)));
+  const layout = layoutFor(root, await validateStore(root, requestedStore(argv)));
+  await assertStoreTree(layout.store, layout.storePath);
+  return layout;
 }
 
 export async function findRoot(): Promise<string | null> {

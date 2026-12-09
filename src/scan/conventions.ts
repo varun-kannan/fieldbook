@@ -6,6 +6,7 @@
  *  the moment someone edits the real file, and an agent can read the real
  *  file itself. The bank holds what is not derivable from the code. */
 import { join } from "node:path";
+import { readInRepo } from "../util/fs.ts";
 
 export type Convention = { tool: string; file: string; notes: string[] };
 
@@ -36,18 +37,25 @@ export async function detect(root: string): Promise<Convention[]> {
   for (const [tool, files] of CONFIGS) {
     for (const f of files) {
       if (!(await exists(join(root, f)))) continue;
-      out.push({ tool, file: f, notes: await notesFor(tool, join(root, f)) });
+      out.push({ tool, file: f, notes: await notesFor(tool, root, join(root, f)) });
       break;
     }
   }
   return out;
 }
 
-async function notesFor(tool: string, path: string): Promise<string[]> {
+async function notesFor(tool: string, root: string, path: string): Promise<string[]> {
   const notes: string[] = [];
+  // The notes quote the file, so it is read only as a regular file inside
+  // the repository; through a link, the tool is still recorded.
+  const text = async () => {
+    const raw = await readInRepo(root, path);
+    if (raw === null) throw new Error("unreadable");
+    return raw;
+  };
   try {
     if (tool === "TypeScript") {
-      const raw = await Bun.file(path).text();
+      const raw = await text();
       const json = JSON.parse(raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1")) as Record<string, unknown>;
       const co = (json.compilerOptions ?? {}) as Record<string, unknown>;
       if (co.strict === true) notes.push("strict mode is on");
@@ -56,7 +64,7 @@ async function notesFor(tool: string, path: string): Promise<string[]> {
       if (typeof co.moduleResolution === "string") notes.push(`module resolution ${co.moduleResolution}`);
     }
     if (tool === "Prettier") {
-      const raw = await Bun.file(path).text();
+      const raw = await text();
       const json = JSON.parse(raw) as Record<string, unknown>;
       if (json.semi === false) notes.push("no semicolons");
       if (json.singleQuote === true) notes.push("single quotes");
@@ -64,7 +72,7 @@ async function notesFor(tool: string, path: string): Promise<string[]> {
       if (typeof json.tabWidth === "number") notes.push(`tab width ${json.tabWidth}`);
     }
     if (tool === "EditorConfig") {
-      const raw = await Bun.file(path).text();
+      const raw = await text();
       const indent = /indent_style\s*=\s*(\w+)/.exec(raw)?.[1];
       const size = /indent_size\s*=\s*(\w+)/.exec(raw)?.[1];
       if (indent) notes.push(`${indent} indentation${size ? `, width ${size}` : ""}`);

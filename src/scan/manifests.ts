@@ -1,6 +1,7 @@
 /** Stack detection from manifests. Exact, and needs no model. */
 import { join } from "node:path";
 import { parseToml, stringOf, tableOf, type TomlTable } from "./toml.ts";
+import { isRepoFile, readInRepo } from "../util/fs.ts";
 
 export type Dep = { name: string; version: string; dev: boolean };
 export type Stack = {
@@ -12,15 +13,18 @@ export type Stack = {
   scripts: Record<string, string>;
 };
 
-async function readJSON(path: string): Promise<Record<string, unknown> | null> {
-  const f = Bun.file(path);
-  if (!(await f.exists())) return null;
-  try { return (await f.json()) as Record<string, unknown>; } catch { return null; }
+// Manifests are read only as regular files inside the repository, never
+// through a link, and only up to a size no real manifest reaches.
+async function readJSON(root: string, name: string): Promise<Record<string, unknown> | null> {
+  const text = await readInRepo(root, join(root, name));
+  if (text === null) return null;
+  try {
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch { return null; }
 }
-async function readText(path: string): Promise<string | null> {
-  const f = Bun.file(path);
-  return (await f.exists()) ? f.text() : null;
-}
+const readText = (root: string, name: string) => readInRepo(root, join(root, name));
+const isFile = (root: string, name: string) => isRepoFile(root, join(root, name));
 
 const depsFrom = (o: unknown, dev: boolean): Dep[] =>
   o && typeof o === "object"
@@ -70,7 +74,7 @@ export function pythonProject(text: string): PythonProject {
 export async function detect(root: string): Promise<Stack[]> {
   const out: Stack[] = [];
 
-  const pkg = await readJSON(join(root, "package.json"));
+  const pkg = await readJSON(root, "package.json");
   if (pkg) {
     const engines = (pkg.engines ?? {}) as Record<string, string>;
     out.push({
@@ -83,10 +87,10 @@ export async function detect(root: string): Promise<Stack[]> {
     });
   }
 
-  const deno = (await readJSON(join(root, "deno.json"))) ?? (await readJSON(join(root, "deno.jsonc")));
+  const deno = (await readJSON(root, "deno.json")) ?? (await readJSON(root, "deno.jsonc"));
   if (deno) out.push({ ecosystem: "deno", manifest: "deno.json", deps: depsFrom(deno.imports, false), scripts: (deno.tasks ?? {}) as Record<string, string> });
 
-  const gomod = await readText(join(root, "go.mod"));
+  const gomod = await readText(root, "go.mod");
   if (gomod) {
     const mod = /^module\s+(\S+)/m.exec(gomod)?.[1];
     const ver = /^go\s+(\S+)/m.exec(gomod)?.[1];
@@ -95,24 +99,26 @@ export async function detect(root: string): Promise<Stack[]> {
     out.push({ ecosystem: "go", manifest: "go.mod", name: mod, runtimeVersion: ver, deps, scripts: {} });
   }
 
-  const cargo = await readText(join(root, "Cargo.toml"));
+  const cargo = await readText(root, "Cargo.toml");
   if (cargo) {
-    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
-    const edition = /^\s*edition\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
+    // Every pattern stays on one line (TOML inline tables are one line), so
+    // an unclosed `{` or `"` cannot make each line rescan the rest of the file.
+    const name = /^[ \t]*name[ \t]*=[ \t]*"([^"\n]+)"/m.exec(cargo)?.[1];
+    const edition = /^[ \t]*edition[ \t]*=[ \t]*"([^"\n]+)"/m.exec(cargo)?.[1];
     const deps: Dep[] = [];
     const block = /\[dependencies\]([\s\S]*?)(?:\n\[|$)/.exec(cargo)?.[1] ?? "";
-    for (const m of block.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]+)"|\{[^}]*version\s*=\s*"([^"]+)")/gm)) {
+    for (const m of block.matchAll(/^[ \t]*([A-Za-z0-9_-]+)[ \t]*=[ \t]*(?:"([^"\n]+)"|\{[^}\n]*version[ \t]*=[ \t]*"([^"\n]+)")/gm)) {
       deps.push({ name: m[1] ?? "", version: m[2] ?? m[3] ?? "*", dev: false });
     }
     out.push({ ecosystem: "rust", manifest: "Cargo.toml", name, runtimeVersion: edition && `edition ${edition}`, deps, scripts: {} });
   }
 
-  const pyproject = await readText(join(root, "pyproject.toml"));
+  const pyproject = await readText(root, "pyproject.toml");
   if (pyproject) {
     const py = pythonProject(pyproject);
     out.push({ ecosystem: "python", manifest: "pyproject.toml", name: py.name, runtimeVersion: py.requiresPython, deps: py.deps, scripts: py.scripts });
   } else {
-    const reqs = await readText(join(root, "requirements.txt"));
+    const reqs = await readText(root, "requirements.txt");
     if (reqs) {
       const deps = reqs.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
         .map((l) => { const m = /^([A-Za-z0-9_.-]+)(.*)$/.exec(l); return { name: m?.[1] ?? l, version: (m?.[2] ?? "").trim() || "*", dev: false }; });
@@ -120,7 +126,7 @@ export async function detect(root: string): Promise<Stack[]> {
     }
   }
 
-  const gemfile = await readText(join(root, "Gemfile"));
+  const gemfile = await readText(root, "Gemfile");
   if (gemfile) {
     const deps: Dep[] = [];
     for (const m of gemfile.matchAll(/^\s*gem\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?/gm)) deps.push({ name: m[1] ?? "", version: m[2] ?? "*", dev: false });
@@ -128,7 +134,7 @@ export async function detect(root: string): Promise<Stack[]> {
   }
 
   for (const [file, eco] of [["pom.xml", "java (maven)"], ["build.gradle", "java (gradle)"], ["build.gradle.kts", "kotlin (gradle)"], ["composer.json", "php"], ["mix.exs", "elixir"], ["pubspec.yaml", "dart"]] as const) {
-    if (await Bun.file(join(root, file)).exists()) out.push({ ecosystem: eco, manifest: file, deps: [], scripts: {} });
+    if (await isFile(root, file)) out.push({ ecosystem: eco, manifest: file, deps: [], scripts: {} });
   }
 
   return out;
@@ -138,17 +144,17 @@ export async function detect(root: string): Promise<Stack[]> {
  *  bank can at least say the repo is a monorepo. */
 export async function workspaces(root: string): Promise<string[]> {
   const found: string[] = [];
-  const pnpm = await readText(join(root, "pnpm-workspace.yaml"));
+  const pnpm = await readText(root, "pnpm-workspace.yaml");
   if (pnpm) for (const m of pnpm.matchAll(/^\s*-\s*['"]?([^'"\n]+)/gm)) found.push((m[1] ?? "").trim());
-  const pkg = await readJSON(join(root, "package.json"));
+  const pkg = await readJSON(root, "package.json");
   const ws = pkg?.workspaces;
   if (Array.isArray(ws)) found.push(...ws.map(String));
   else if (ws && typeof ws === "object" && Array.isArray((ws as Record<string, unknown>).packages)) {
     found.push(...((ws as { packages: string[] }).packages).map(String));
   }
-  const gowork = await readText(join(root, "go.work"));
+  const gowork = await readText(root, "go.work");
   if (gowork) for (const m of gowork.matchAll(/^\s+(\.\S+)/gm)) found.push(m[1] ?? "");
-  if (await Bun.file(join(root, "turbo.json")).exists()) found.push("(turbo)");
-  if (await Bun.file(join(root, "nx.json")).exists()) found.push("(nx)");
+  if (await isFile(root, "turbo.json")) found.push("(turbo)");
+  if (await isFile(root, "nx.json")) found.push("(nx)");
   return [...new Set(found.filter(Boolean))];
 }

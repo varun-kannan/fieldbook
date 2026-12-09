@@ -26,7 +26,7 @@ import { layoutFor, STORE, validateStore, type Layout } from "./paths.ts";
 import { TARGETS } from "./rules/inject.ts";
 import * as hooks from "./hooks/install.ts";
 import * as blocks from "./util/blocks.ts";
-import { atomicWrite } from "./util/fs.ts";
+import { assertNoLinks, atomicWrite, readInRepo } from "./util/fs.ts";
 import { warn } from "./util/term.ts";
 
 const MARKER = ".migrating.json";
@@ -299,15 +299,15 @@ export async function updateReferences(root: string, from: string, to: string): 
   const rulesFiles: [string, "html" | "hash"][] = [["AGENTS.md", "html"], ...TARGETS.filter((t) => !t.readOnly).map((t): [string, "html" | "hash"] => [t.file, t.comment])];
   for (const [file, comment] of rulesFiles) {
     const path = join(root, file);
-    const f = Bun.file(path);
-    if (!(await f.exists())) continue;
-    const text = await f.text();
+    // A rules file behind a link is never read or rewritten.
+    const text = await readInRepo(root, path, Number.MAX_SAFE_INTEGER);
+    if (text === null) continue;
     const m = blocks.markers("rules", comment);
     const block = blocks.read(text, m);
     if (block === null) continue;
     const next = rewriteStorePath(block, from, to);
     if (next === block) continue;
-    await atomicWrite(path, blocks.upsert(text, m, next));
+    await atomicWrite(path, blocks.upsert(text, m, next), root);
     updated.push(file);
   }
 
@@ -315,10 +315,10 @@ export async function updateReferences(root: string, from: string, to: string): 
   if (hookResults.some((h) => h.action !== "unchanged")) updated.push("git hooks");
 
   const gi = join(root, ".gitignore");
-  if (await Bun.file(gi).exists()) {
-    const text = await Bun.file(gi).text();
+  const text = await readInRepo(root, gi, Number.MAX_SAFE_INTEGER);
+  if (text !== null) {
     const next = text.replace(new RegExp(`^${escapeRe(from)}/(index\\.json|\\.state\\.json|sources\\.json)$`, "gm"), (_, file: string) => `${to}/${file}`);
-    if (next !== text) { await atomicWrite(gi, next); updated.push(".gitignore"); }
+    if (next !== text) { await atomicWrite(gi, next, root); updated.push(".gitignore"); }
   }
   return updated;
 }
@@ -328,6 +328,10 @@ export async function updateReferences(root: string, from: string, to: string): 
  *  sync without duplicating what is already there. */
 export async function ensureGitignore(root: string, store: string): Promise<void> {
   const path = join(root, ".gitignore");
+  try { await assertNoLinks(root, path); } catch (error) {
+    warn(`Not updating .gitignore: ${(error as Error).message}`);
+    return;
+  }
   const f = Bun.file(path);
   const existing = (await f.exists()) ? await f.text() : "";
   const lines = existing.split(/\r?\n/);
@@ -338,5 +342,5 @@ export async function ensureGitignore(root: string, store: string): Promise<void
     "# fieldbook: generated, derivable from the markdown, rebuilt on demand.",
     "# Committing it would conflict on every merge.",
   ];
-  await atomicWrite(path, `${existing.replace(/\s*$/, "")}\n\n${[...header, ...missing].join("\n")}\n`.replace(/^\n+/, ""));
+  await atomicWrite(path, `${existing.replace(/\s*$/, "")}\n\n${[...header, ...missing].join("\n")}\n`.replace(/^\n+/, ""), root);
 }

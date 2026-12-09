@@ -3,8 +3,8 @@
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
 import { relative, join } from "node:path";
-import { requireLayout, binPath, findRoot, storeLayout, type Layout } from "../paths.ts";
-import { load } from "../config.ts";
+import { requireLayout, binPath, findRoot, storeLayout, layoutFor, validateStore, requestedStore, type Layout } from "../paths.ts";
+import { loadChecked } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
 import * as pendingMod from "../logs/pending.ts";
 import * as rules from "../rules/inject.ts";
@@ -24,7 +24,22 @@ type Finding = { level: "error" | "warn" | "info"; msg: string; fix?: () => Prom
 /** Bumped when a field in `doctor --json` is renamed or removed. */
 export const JSON_SCHEMA = 1;
 
+/** `doctor --json` prints JSON whatever goes wrong: a bad --targets or
+ *  --rules value, a store holding a symlink, anything thrown. */
 export async function doctor(argv: string[]): Promise<number> {
+  if (!argv.includes("--json")) return check(argv);
+  try { return await check(argv); } catch (error) {
+    let initialized = false;
+    try {
+      const root = await findRoot();
+      initialized = root !== null && (await Bun.file(layoutFor(root, await validateStore(root, requestedStore())).config).exists());
+    } catch { /* not knowable */ }
+    say(JSON.stringify({ schema: JSON_SCHEMA, initialized, error: error instanceof Error ? error.message : String(error) }, null, 2));
+    return 1;
+  }
+}
+
+async function check(argv: string[]): Promise<number> {
   const wantFix = argv.includes("--fix");
   const json = argv.includes("--json");
   let layout: Layout;
@@ -40,12 +55,16 @@ export async function doctor(argv: string[]): Promise<number> {
   } else {
     layout = await requireLayout();
   }
-  const cfg = await load(layout);
+  const { cfg, error: configError } = await loadChecked(layout);
   const sel = await rules.select(layout.root, { saved: cfg.rules.requested, savedMode: cfg.rules.mode });
   const reinject = async (what: string) => { await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode); return what; };
   const findings: Finding[] = [];
 
   if (!json) heading("fieldbook doctor");
+
+  // --- config ----------------------------------------------------
+  if (configError) findings.push({ level: "error", msg: `${configError} Commands use the defaults until it is fixed; sync will not rewrite it and prune will not run.` });
+  if (sel.ignored.length) findings.push({ level: "warn", msg: `config.yml names unknown rules target${sel.ignored.length === 1 ? "" : "s"} ${sel.ignored.join(", ")}, which ${sel.ignored.length === 1 ? "is" : "are"} ignored.` });
 
   // --- bank ------------------------------------------------------
   for (const f of FILES) {
@@ -63,6 +82,9 @@ export async function doctor(argv: string[]): Promise<number> {
   for (const e of entries) {
     const rel = relative(layout.root, e.path);
     if (!e.id) { findings.push({ level: "error", msg: `${rel} has no id in its frontmatter.` }); continue; }
+    if (e.durableRaw !== undefined) {
+      findings.push({ level: "warn", msg: `${rel} has durable: ${JSON.stringify(e.durableRaw)}, which is neither true nor false, so prune leaves it hot. Set it to true or false.` });
+    }
     if (!e.date || Number.isNaN(Date.parse(e.date))) {
       findings.push({
         level: "warn", msg: `${rel} has no usable date, so it will never expire.`,

@@ -4,7 +4,7 @@
  *  edited) are regenerated; `--full` regenerates all of them. */
 import { findRoot, storeLayout, type Layout } from "../paths.ts";
 import { migrateStore, ensureGitignore } from "../store.ts";
-import { load, render as renderConfig, type Config } from "../config.ts";
+import { loadChecked, render as renderConfig, type Config } from "../config.ts";
 import * as scan from "../scan/index.ts";
 import * as miner from "../git/mine.ts";
 import * as bank from "../bank/write.ts";
@@ -13,9 +13,10 @@ import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as sources from "../sources.ts";
 import { basename } from "node:path";
-import { heading, ok, step, table, c, say, die } from "../util/term.ts";
+import { heading, ok, step, table, c, say, die, warn } from "../util/term.ts";
 import { atomicWrite, withLock } from "../util/fs.ts";
 import { repairCorruptedShas } from "../logs/entry.ts";
+import { recordQueued } from "../hooks/run.ts";
 
 export async function sync(argv: string[]): Promise<number> {
   const root = await findRoot();
@@ -29,7 +30,12 @@ export async function sync(argv: string[]): Promise<number> {
 
 async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   const allTools = argv.includes("--all-tools");
-  const cfg = await load(layout);
+  const { cfg, error } = await loadChecked(layout);
+  // A config that does not parse is the user's, mid-edit or mistyped.
+  // Rewriting it from defaults would erase every setting and comment in it.
+  if (error) warn(`${error} This run uses the defaults and leaves ${layout.storePath}/config.yml as it is; fix it and run sync again.`);
+  const queued = await recordQueued(layout);
+  if (queued) ok(`Recorded ${queued} commit${queued === 1 ? "" : "s"} queued while the store was busy`);
   const repaired = await repairCorruptedShas(layout);
   if (repaired) ok(`Repaired ${repaired} corrupted short commit id${repaired === 1 ? "" : "s"}`);
 
@@ -40,12 +46,16 @@ async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   // scan would leave the bank stale the moment sync finished.
   step("Reinjecting rules...");
   const sel = await rules.select(layout.root, { allTools, saved: cfg.rules.requested, savedMode: cfg.rules.mode });
+  if (sel.ignored.length) warn(`Ignoring unknown rules target${sel.ignored.length === 1 ? "" : "s"} in config.yml: ${sel.ignored.join(", ")}.`);
   const injected = await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode);
+  const before = JSON.stringify(cfg.rules);
   cfg.rules.targets = rules.selectedFiles(sel);
   cfg.rules.requested = sel.requested ?? [];
   cfg.rules.mode = sel.mode;
-  await atomicWrite(layout.config, renderConfig(cfg));
-  table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow("skipped") : c.green(r.action)]));
+  // Rendering drops hand-written comments, so the file is only rewritten
+  // when a value it records has changed.
+  if (!error && JSON.stringify(cfg.rules) !== before) await atomicWrite(layout.config, renderConfig(cfg));
+  table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow(`skipped${r.note ? `: ${r.note}` : ""}`) : c.green(r.action)]));
   // Hooks that exist are pointed at this store; hooks someone removed
   // stay removed.
   await hooks.install(layout.root, layout.storePath, { existingOnly: true });

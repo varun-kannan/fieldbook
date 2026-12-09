@@ -4,10 +4,14 @@ import * as blocks from "../src/util/blocks.ts";
 import { redact, entropy, sniff } from "../src/redact.ts";
 import { section, isEnriched, digestLine } from "../src/logs/digest.ts";
 import { newId, serializeEntry, blank } from "../src/logs/entry.ts";
-import { styleOf } from "../src/git/mine.ts";
+import { styleOf, relativeTime } from "../src/git/mine.ts";
 import { safeCommitText, taskFromMessage } from "../src/hooks/run.ts";
 import { search, type Index } from "../src/indexer.ts";
 import { scanDetails, erDiagram } from "../src/scan/details.ts";
+import { featureGroups } from "../src/bank/write.ts";
+import { parseToml } from "../src/scan/toml.ts";
+import { detect as detectStacks } from "../src/scan/manifests.ts";
+import type { Scan } from "../src/scan/index.ts";
 import { mkdtemp, mkdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -247,6 +251,35 @@ describe("repository details", () => {
       expect(details.routeMounts).toHaveLength(3);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  test("express routers mounted with require or named imports get their prefix", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-express-"));
+    try {
+      const fixtures: Record<string, string> = {
+        "src/app.js": "const express = require('express')\nconst notes = require('./routes/notes')\nconst { router: tags } = require('./routes/tags.js')\nconst app = express()\napp.use('/notes', notes)\napp.use('/tags', auth, tags)\napp.use('/notes', notes)\n",
+        "src/routes/notes.js": "const router = require('express').Router()\nrouter.get('/', list)\nrouter.get('/:id', show)\nmodule.exports = router\n",
+        "src/routes/tags.js": "const express = require('express')\nconst router = express.Router()\nrouter.get('/', list)\nrouter.post('/', create)\nmodule.exports = { router }\n",
+        "src/esm.mjs": "import { router as items } from './routes/items.mjs'\napp.use('/items', items)\n",
+        "src/routes/items.mjs": "export const router = Router()\nrouter.get('/:itemId', show)\n",
+        "src/loose.js": "app.get('/:slug', page)\n",
+      };
+      for (const [name, content] of Object.entries(fixtures)) { await mkdir(join(root, name, ".."), { recursive: true }); await Bun.write(join(root, name), content); }
+      const details = await scanDetails(root, Object.keys(fixtures).map((x) => join(root, x)));
+      const values = details.routes.map((x) => x.value);
+      for (const route of ["GET /notes", "GET /notes/:id", "GET /tags", "POST /tags", "GET /items/:itemId", "GET /:slug"]) expect(values).toContain(route);
+      // Routes of a mounted router appear only under their mount prefix.
+      expect(values).not.toContain("GET /:id");
+      expect(values).not.toContain("POST /");
+      expect(new Set(values).size).toBe(values.length);
+      const files = featureGroups({ details } as unknown as Scan).map((g) => g.file);
+      expect(files).toContain("features/notes.md");
+      expect(files).toContain("features/tags.md");
+      expect(files).toContain("features/items.md");
+      expect(files.every((f) => !f.startsWith("features/-"))).toBe(true);
+      const root_ = featureGroups({ details } as unknown as Scan).find((g) => g.file === "features/root.md");
+      expect(root_?.routes.map((r) => r.value) ?? []).toEqual(["GET /:slug"]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });
 
 describe("concurrent promotion", () => {
@@ -396,5 +429,77 @@ describe("entry serialization", () => {
   test("omits closed until it is true", () => {
     expect(serializeEntry(blank("t-abc123"))).not.toContain("closed:");
     expect(serializeEntry({ ...blank("t-abc123"), closed: true })).toContain("closed: true");
+  });
+});
+
+describe("relative time", () => {
+  test("names the real age of a commit", () => {
+    const now = Date.parse("2026-12-10T12:00:00Z");
+    expect(relativeTime("2026-12-10T11:59:40Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-10T11:59:00Z", now)).toBe("1 minute ago");
+    expect(relativeTime("2026-12-10T11:17:00+00:00", now)).toBe("43 minutes ago");
+    expect(relativeTime("2026-12-10T15:00:00+05:30", now)).toBe("2 hours ago");
+    expect(relativeTime("2026-12-07T12:00:00Z", now)).toBe("3 days ago");
+    expect(relativeTime("2026-09-01T12:00:00Z", now)).toBe("3 months ago");
+    expect(relativeTime("2024-11-01T12:00:00Z", now)).toBe("2 years ago");
+    expect(relativeTime("", now)).toBe("");
+  });
+});
+
+describe("pyproject.toml", () => {
+  test("the TOML subset parser reads tables, strings, arrays and inline tables", () => {
+    const doc: Record<string, any> = parseToml([
+      "# comment",
+      "[project]",
+      'name = "csvtool"  # trailing comment',
+      "version = '0.2.0'",
+      'dependencies = [',
+      '  "click>=8",',
+      '  "rich",  # pretty output',
+      ']',
+      "",
+      "[project.scripts]",
+      'csvtool = "csvtool.cli:main"',
+      '"csv-lint" = "csvtool.lint:run"',
+      "",
+      "[tool.poetry.dependencies]",
+      'python = "^3.11"',
+      'requests = { version = "^2.31", optional = true }',
+      'a.b = "dotted"',
+    ].join("\n"));
+    expect(doc.project).toMatchObject({ name: "csvtool", version: "0.2.0", dependencies: ["click>=8", "rich"] });
+    expect(doc.project.scripts).toEqual({ csvtool: "csvtool.cli:main", "csv-lint": "csvtool.lint:run" });
+    expect(doc.tool.poetry.dependencies.requests).toEqual({ version: "^2.31", optional: "true" });
+    expect(doc.tool.poetry.dependencies.a).toEqual({ b: "dotted" });
+  });
+
+  test("project name and console scripts come from [project] or [tool.poetry]", async () => {
+    for (const [toml, source] of ([
+      ['[project]\nname = "csvtool"\ndescription = "CSV checks"\ndependencies = ["click>=8"]\n\n[project.scripts]\ncsvtool = "csvtool.cli:main"\n', "pyproject.toml:project"],
+      ['[tool.poetry]\nname = "csvtool"\ndescription = "CSV checks"\n\n[tool.poetry.dependencies]\npython = "^3.11"\nclick = "^8"\n\n[tool.poetry.scripts]\ncsvtool = "csvtool.cli:main"\n', "pyproject.toml:tool.poetry"],
+    ] as [string, string][])) {
+      const root = await mkdtemp(join(tmpdir(), "fieldbook-py-"));
+      try {
+        await Bun.write(join(root, "pyproject.toml"), toml);
+        await Bun.write(join(root, "csvtool", "cli.py"), "def main():\n    pass\n");
+        const d = await scanDetails(root, ["pyproject.toml", "csvtool/cli.py"].map((x) => join(root, x)));
+        expect(d.project.name).toEqual({ value: "csvtool", source: `${source}.name`, inferred: false });
+        expect(d.project.description?.value).toBe("CSV checks");
+        expect(d.entrypoints).toEqual([{ value: "csvtool -> csvtool.cli:main", source: `${source}.scripts`, inferred: false }]);
+        const python = (await detectStacks(root)).find((s) => s.ecosystem === "python")!;
+        expect(python.name).toBe("csvtool");
+        expect(python.scripts).toEqual({ csvtool: "csvtool.cli:main" });
+        expect(python.deps.map((x) => x.name)).toEqual(["click"]);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+});
+
+describe("task log file names", () => {
+  test("use the commit's own local date, not UTC", () => {
+    expect(entries.fileNameFor("t-abc234", "2026-12-10T01:45:00+05:30")).toBe("2026-12-10-t-abc234.md");
+    expect(entries.fileNameFor("t-abc234", "2026-12-09T22:10:00-08:00")).toBe("2026-12-09-t-abc234.md");
+    const local = new Date(2026, 11, 10, 0, 30);
+    expect(entries.fileNameFor("t-abc234", local)).toBe("2026-12-10-t-abc234.md");
   });
 });

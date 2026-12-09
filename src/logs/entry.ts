@@ -48,8 +48,14 @@ export function newId(): string {
   return `t-${s}`;
 }
 
-export function fileNameFor(id: string, date = new Date()): string {
-  const d = date.toISOString().slice(0, 10);
+/** The file name for an entry. A commit date string keeps the calendar
+ *  date in its own offset (a 01:45 +05:30 commit is filed under that day,
+ *  not the UTC day before); a Date uses this machine's local date. */
+export function fileNameFor(id: string, date: Date | string = new Date()): string {
+  const own = typeof date === "string" ? /^(\d{4}-\d{2}-\d{2})T/.exec(date)?.[1] : undefined;
+  const at = typeof date === "string" ? new Date(Number.isNaN(Date.parse(date)) ? Date.now() : Date.parse(date)) : date;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const d = own ?? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
   return `${d}-${id}.md`;
 }
 

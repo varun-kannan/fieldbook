@@ -42,7 +42,7 @@ export async function read(layout: Layout): Promise<(PendingItem | BankPendingIt
     const file = Bun.file(path);
     if (!(await file.exists())) continue;
     const count = (await file.text()).split("<!-- TODO:enrich -->").length - 1;
-    if (count) out.push({ id: `bank:${name}`, file: `.fieldbook/bank/${name}`, reason: "bank-narrative", branch: "", subject: `${count} narrative section${count === 1 ? "" : "s"}`, commits: [], origin: "inferred" });
+    if (count) out.push({ id: `bank:${name}`, file: `${layout.storePath}/bank/${name}`, reason: "bank-narrative", branch: "", subject: `${count} narrative section${count === 1 ? "" : "s"}`, commits: [], origin: "inferred" });
   }
   return out;
 }

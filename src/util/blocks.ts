@@ -31,7 +31,8 @@ export function upsert(text: string, m: Marker, content: string): string {
   const block = `${m.begin}\n${content.trim()}\n${m.end}`;
   if (has(text, m)) {
     const re = new RegExp(`${esc(m.begin)}[\\s\\S]*?${esc(m.end)}`);
-    return text.replace(re, block);
+    // A function replacement: generated content can contain `$&` or `$'`.
+    return text.replace(re, () => block);
   }
   const sep = text.length === 0 ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
   return `${text}${sep}${block}\n`;

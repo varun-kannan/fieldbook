@@ -12,6 +12,7 @@ import { join, dirname } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
 import * as blocks from "../util/blocks.ts";
 import { atomicWrite } from "../util/fs.ts";
+import { STORE } from "../paths.ts";
 
 export type Target = {
   id: string;
@@ -41,6 +42,67 @@ export const TARGETS: Target[] = [
   },
 ];
 
+/** Names accepted by FIELDBOOK_TARGETS and --targets: `agents` for
+ *  AGENTS.md plus every tool file fieldbook can write. Aider is left out
+ *  because its file is a real config that is never written. */
+export const TARGET_NAMES = ["agents", ...TARGETS.filter((t) => !t.readOnly).map((t) => t.id)];
+
+export function parseTargets(value: string): string[] {
+  const ids = [...new Set(value.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean))];
+  const unknown = ids.filter((x) => !TARGET_NAMES.includes(x));
+  if (!ids.length || unknown.length) {
+    throw new Error(`Unknown rules target${unknown.length === 1 ? "" : "s"} ${unknown.length ? `"${unknown.join(", ")}"` : "(empty list)"}. Use a comma list from: ${TARGET_NAMES.join(", ")}.`);
+  }
+  return ids;
+}
+
+/** `lean` is for a caller that already indexes the bank in its own
+ *  always-loaded file, where importing 00-overview.md would load the
+ *  same facts twice. */
+export type RulesMode = "full" | "lean";
+export const RULES_MODES: RulesMode[] = ["full", "lean"];
+
+export function parseRulesMode(value: string): RulesMode {
+  const mode = value.trim().toLowerCase();
+  if (!(RULES_MODES as string[]).includes(mode)) throw new Error(`Unknown rules mode "${value}". Use one of: ${RULES_MODES.join(", ")}.`);
+  return mode as RulesMode;
+}
+
+/** The mode from FIELDBOOK_RULES (the --rules flag is folded into it),
+ *  else the one saved in config, else full. */
+export function rulesMode(saved?: RulesMode): RulesMode {
+  const fromEnv = process.env.FIELDBOOK_RULES;
+  return fromEnv !== undefined ? parseRulesMode(fromEnv) : saved ?? "full";
+}
+
+export type Selection = {
+  /** Whether AGENTS.md is written. */
+  agents: boolean;
+  targets: Target[];
+  /** The explicit list, or null when targets were detected. */
+  requested: string[] | null;
+  mode: RulesMode;
+};
+
+/** Which rules files to write. An explicit list (env or flag, else the
+ *  one saved in config by an earlier run) is followed exactly, so a
+ *  caller that manages its own tool files never finds new ones appearing.
+ *  Without a list, behaviour is detection as it has always been. */
+export async function select(root: string, opts: { allTools?: boolean; saved?: string[]; savedMode?: RulesMode } = {}): Promise<Selection> {
+  const mode = rulesMode(opts.savedMode);
+  const fromEnv = process.env.FIELDBOOK_TARGETS;
+  const requested = fromEnv !== undefined ? parseTargets(fromEnv) : opts.saved?.length ? parseTargets(opts.saved.join(",")) : null;
+  if (requested) return { agents: requested.includes("agents"), targets: TARGETS.filter((t) => requested.includes(t.id)), requested, mode };
+  return { agents: true, targets: opts.allTools ? TARGETS : await detect(root), requested: null, mode };
+}
+
+/** The files a selection writes, as recorded in config. Detected mode
+ *  keeps its historical shape: tool files only, AGENTS.md implied. */
+export function selectedFiles(sel: Selection): string[] {
+  const files = sel.targets.map((t) => t.file);
+  return sel.requested && sel.agents ? ["AGENTS.md", ...files] : files;
+}
+
 async function exists(p: string): Promise<boolean> {
   if (await Bun.file(p).exists()) return true;
   try { await stat(p); return true; } catch { return false; }
@@ -56,27 +118,34 @@ export async function detect(root: string): Promise<Target[]> {
   return found;
 }
 
+/** The command an agent runs to start an entry. A non-default store is
+ *  spelled out, because an agent shell has no FIELDBOOK_STORE set. */
+export function logCommand(store: string): string {
+  return store === STORE ? "fieldbook log --new" : `fieldbook log --new --store ${store}`;
+}
+
 /** The canonical rules. Short on purpose: rules nobody finishes reading
  *  are rules nobody follows. */
-export function rulesBody(): string {
+export function rulesBody(store = STORE): string {
   return `## Project memory
 
-@.fieldbook/bank/00-overview.md
+@${store}/bank/00-overview.md
 
 The file above is this repository's memory. The direct import loads it
-before work starts. The rest of the bank lives in
-\`.fieldbook/bank/\` and is worth reading when a change touches
-architecture, conventions or a past decision.
+before work starts. The rest of the bank lives in \`${store}/bank/\`.
+Read \`${store}/bank/memory-index.md\` first: it summarizes every bank
+file with a token estimate, so you load only the files a change needs,
+usually when it touches architecture, conventions or a past decision.
 
-**Before changing anything:** check \`.fieldbook/bank/04-decisions.md\` for
+**Before changing anything:** check \`${store}/bank/04-decisions.md\` for
 a decision that already covers what you are about to do. Contradicting a
 recorded decision without saying so is the specific failure this exists
 to prevent.
 
 **After changing anything:** append a task entry to
-\`.fieldbook/logs/hot/\`. One file per task, not per commit. Record what
-changed, why, what you decided, and what you rejected. \`fieldbook log
---new\` prints a correctly-shaped file to fill in.
+\`${store}/logs/hot/\`. One file per task, not per commit. Record what
+changed, why, what you decided, and what you rejected.
+\`${logCommand(store)}\` prints a correctly-shaped file to fill in.
 
 Set \`durable: true\` in the entry frontmatter when the change embeds a
 decision that will still matter in six months. The flag keeps the entry
@@ -92,11 +161,23 @@ to \`13-errors.md\`. Mark anything reconstructed rather than witnessed as
 **If anything you learn contradicts the bank, update the bank.**`;
 }
 
-function stubBody(): string {
+/** The lean rules: where the memory is, how to log, and the two rules
+ *  that matter most. Kept near 100 tokens because it loads every session. */
+export function leanBody(store = STORE): string {
+  return `## Project memory
+
+Memory is in \`${store}/bank/\`. Read \`${store}/bank/memory-index.md\` and load only the files a change needs.
+
+- Before a change, check \`${store}/bank/04-decisions.md\`; never contradict a recorded decision silently.
+- After a change, run \`${logCommand(store)}\` and fill in the task entry it creates.`;
+}
+
+function stubBody(store: string): string {
   return `This project's rules live in \`AGENTS.md\` at the repository root.
 Read it first. It is the single source of truth for how to work here.
 
-Project memory: \`.fieldbook/bank/\`.`;
+Project memory: \`${store}/bank/\`. Start from
+\`${store}/bank/memory-index.md\` and load only what the change needs.`;
 }
 
 export type InjectResult = { file: string; action: "created" | "updated" | "unchanged" | "skipped"; note?: string };
@@ -113,34 +194,44 @@ async function writeManaged(path: string, name: string, comment: "html" | "hash"
   return had ? "updated" : "created";
 }
 
-export async function inject(root: string, targets: Target[]): Promise<InjectResult[]> {
+/** Write the rules into AGENTS.md (when `includeAgents`) and each target.
+ *  When AGENTS.md is not a target, a stub pointing at it could point at
+ *  nothing, so each target carries the full rules instead. */
+export async function inject(root: string, targets: Target[], store = STORE, includeAgents = true, mode: RulesMode = "full"): Promise<InjectResult[]> {
   const out: InjectResult[] = [];
+  const body = mode === "lean" ? leanBody(store) : rulesBody(store);
 
-  const agentsPath = join(root, "AGENTS.md");
-  const action = await writeManaged(
-    agentsPath, "rules", "html", rulesBody(),
-    `# Agent rules\n\nInstructions for any AI agent working in this repository.\n\n`,
-  );
-  out.push({ file: "AGENTS.md", action });
+  if (includeAgents) {
+    const agentsPath = join(root, "AGENTS.md");
+    const action = await writeManaged(
+      agentsPath, "rules", "html", body,
+      `# Agent rules\n\nInstructions for any AI agent working in this repository.\n\n`,
+    );
+    out.push({ file: "AGENTS.md", action });
+  }
 
   for (const t of targets) {
+    if (t.readOnly) {
+      out.push({ file: t.file, action: "skipped", note: t.note?.replaceAll(`${STORE}/`, () => `${store}/`) });
+      continue;
+    }
     if (t.id === "claude") {
       // Claude Code resolves @-imports, so its stub carries the real
       // import rather than a pointer. A pointer is followed unreliably;
       // an import is loaded before the first tool call.
-      const a = await writeManaged(
-        join(root, t.file), "rules", t.comment,
-        `@AGENTS.md\n@.fieldbook/bank/00-overview.md\n\nThe rules in \`AGENTS.md\` govern this repository. The bank above is its memory.`,
-        `# ${"Claude Code"} instructions\n\n`,
-      );
+      const claude = !includeAgents
+        ? body
+        : mode === "lean"
+          ? "@AGENTS.md\n\nThe rules in `AGENTS.md` govern this repository."
+          : `@AGENTS.md\n@${store}/bank/00-overview.md\n\nThe rules in \`AGENTS.md\` govern this repository. The bank above is its memory;\n\`${store}/bank/memory-index.md\` lists the rest for selective loading.`;
+      const a = await writeManaged(join(root, t.file), "rules", t.comment, claude, `# ${"Claude Code"} instructions\n\n`);
       out.push({ file: t.file, action: a });
       continue;
     }
-    if (t.readOnly) {
-      out.push({ file: t.file, action: "skipped", note: t.note });
-      continue;
-    }
-    const a = await writeManaged(join(root, t.file), "rules", t.comment, stubBody(), "");
+    // The lean rules are no longer than the stub, and unlike the stub they
+    // still work in a tool that does not follow the pointer to AGENTS.md.
+    const stub = includeAgents && mode === "full" ? stubBody(store) : body;
+    const a = await writeManaged(join(root, t.file), "rules", t.comment, stub, "");
     out.push({ file: t.file, action: a });
   }
 

@@ -8,7 +8,7 @@
  *  returns quietly. A hook that blocks a commit is a hook that gets
  *  deleted, and a deleted hook records nothing at all. */
 import { join } from "node:path";
-import { layoutFor, findRoot, type Layout } from "../paths.ts";
+import { storeLayout, findRoot, STORE, type Layout } from "../paths.ts";
 import { load } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
 import { currentBranch, commitInfo } from "../util/sh.ts";
@@ -19,9 +19,11 @@ import { atomicWrite, withLock } from "../util/fs.ts";
 
 const TRAILER = "Fieldbook-Task";
 
-/** Drop fieldbook's own files from a commit before recording it. */
-function withoutStore<T extends { files: string[]; added: number; removed: number; stats: { path: string; added: number; removed: number }[] }>(info: T): T {
-  const keep = info.stats.filter((s) => !s.path.startsWith(".fieldbook/"));
+/** Drop fieldbook's own files from a commit before recording it. The
+ *  default store is dropped too, so the commit that moves a store does
+ *  not record the old copy's deletion as the change. */
+function withoutStore<T extends { files: string[]; added: number; removed: number; stats: { path: string; added: number; removed: number }[] }>(info: T, store: string): T {
+  const keep = info.stats.filter((s) => !s.path.startsWith(`${store}/`) && !s.path.startsWith(`${STORE}/`));
   return {
     ...info,
     files: keep.map((s) => s.path),
@@ -43,7 +45,8 @@ export function safeCommitText(value: string, enabled = true): string {
 async function resolve(): Promise<{ layout: Layout } | null> {
   const root = await findRoot();
   if (!root) return null;
-  const layout = layoutFor(root);
+  let layout: Layout;
+  try { layout = await storeLayout(root); } catch { return null; }
   if (!(await Bun.file(layout.config).exists())) return null;
   return { layout };
 }
@@ -93,9 +96,9 @@ async function postCommitLocked(layout: Layout): Promise<void> {
   if (!raw) return;
 
   // fieldbook's own store is not part of the change being recorded.
-  // Without this, the commit that first adds .fieldbook/ swamps its own
+  // Without this, the commit that first adds the store swamps its own
   // entry with a file list of the bank.
-  const info = withoutStore(raw);
+  const info = withoutStore(raw, layout.storePath);
   if (!info.files.length) return;
 
   const cfg = await load(layout);
@@ -157,7 +160,7 @@ async function writeSkeleton(
 
   const e: entryMod.Entry = {
     ...base,
-    path: join(layout.hot, entryMod.fileNameFor(id)),
+    path: join(layout.hot, entryMod.fileNameFor(id, info.date || new Date())),
     title: safeCommitText(info.subject, redactOn),
     branch,
     author: info.author,

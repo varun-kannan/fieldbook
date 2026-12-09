@@ -101,8 +101,9 @@ your-repo/
 └── .fieldbook/
     ├── config.yml             ← retention, redaction, ignore globs
     ├── index.json             ← generated, gitignored, rebuilt on demand
+    ├── sources.json           ← generated, gitignored: what each section was built from
     ├── bank/                  ← PERMANENT. never pruned.
-    │   ├── 00-overview.md     ← imported into your rules; the page always read
+    │   ├── 00-overview.md     ← the page always read (imported with full rules)
     │   ├── 01-architecture.md ← module map, import graph, ownership
     │   ├── 02-stack.md        04-decisions.md   06-gotchas.md
     │   ├── 03-conventions.md  05-glossary.md    flow.mmd
@@ -127,13 +128,150 @@ your-repo/
 | Command | Does |
 |---|---|
 | `init` | Interview, scan, confirm, then write the store |
-| `sync` | Rescan, refresh generated blocks, reinject rules |
+| `sync` | Rescan, refresh stale generated blocks, reinject rules. `--full` |
 | `log --new` | Start a task entry. `--close` finishes it |
 | `search <q>` | Query the bank and the logs, ranked. `--json` |
 | `pending` | Task entries and bank sections still missing narrative |
 | `prune` | Retire expiring entries. `--dry-run`, `--auto` |
 | `promote <id>` | Lift one decision into the bank now |
-| `doctor` | Find drift and offer repairs. `--fix` |
+| `doctor` | Find drift and offer repairs. `--fix`, `--json` |
+
+Every command also takes `--store <path>`, `--targets <list>` and
+`--rules <mode>`, described below.
+
+## Store location
+
+The store lives at `.fieldbook/` unless told otherwise. Set
+`FIELDBOOK_STORE` or pass `--store <path>` (the flag wins) to keep it
+somewhere else, for example `.harness/memory`. The path is relative to
+the repository root. Absolute paths, `..`, a path that runs through a
+symlink or a file, anything inside `.git`, and characters other than
+letters, digits, `.`, `-`, `_` and `/` are refused before anything is
+written.
+
+Every command uses the configured store, including the git hooks. `init`
+writes the store path into each hook (`fieldbook hook post-commit --store
+".harness/memory"`), so a commit made from a shell without the variable
+still lands in the right place. `sync` refreshes the store path in hooks
+that are already installed and leaves removed hooks removed.
+
+When a non-default store is requested and a `.fieldbook/` store already
+exists, `init` and `sync` move it and print one line saying what moved.
+The move copies the store beside its destination, verifies every file's
+content hash, renames the copy into place and only then deletes the
+original. References to `.fieldbook/` in the generated blocks of the
+bank, in the managed rules blocks of `AGENTS.md`, `CLAUDE.md` and the
+other rules files, in the hooks and in `.gitignore` are rewritten. Text
+outside managed blocks, in bank files and rules files alike, is left as
+it was. A run killed partway leaves either the original untouched or a
+marker the next run uses to finish the move; the original is deleted
+only if every file in it matches the copy on disk. A marker is only
+trusted to say that a move from `.fieldbook/` to the requested path was
+under way: one that names any other paths, or has any other shape, is
+ignored with a warning. If both a
+`.fieldbook/` store and a store at the requested path exist, fieldbook
+stops and asks you to keep one. It never merges them. An empty directory
+at the requested path does not count as a store.
+
+## Rules targets
+
+By default `AGENTS.md` is always written and a stub goes to each tool
+detected in the repository (`--all-tools` writes all of them). Set
+`FIELDBOOK_TARGETS` or pass `--targets <list>` to name the files instead:
+
+| Name | File |
+|---|---|
+| `agents` | `AGENTS.md` |
+| `claude` | `CLAUDE.md` |
+| `gemini` | `GEMINI.md` |
+| `cursor` | `.cursor/rules/fieldbook.mdc` |
+| `cline` | `.clinerules` |
+| `copilot` | `.github/copilot-instructions.md` |
+| `windsurf` | `.windsurfrules` |
+| `junie` | `.junie/guidelines.md` |
+
+With a list, fieldbook writes or updates only those files and never
+creates the others, including during `doctor --fix`. It does not delete
+files written earlier. The list is saved as `rules.requested` in
+`config.yml`, so a later run without the variable keeps to it; delete that
+key to return to detection. When `agents` is not in the list, each named
+file carries the full rules instead of a pointer to `AGENTS.md`.
+
+The rules block imports `<store>/bank/00-overview.md`, names the store
+path for the bank and logs, and points agents at
+`<store>/bank/memory-index.md` for selective loading. With a non-default
+store, the command it suggests is `fieldbook log --new --store <path>`.
+
+Set `FIELDBOOK_RULES=lean` or pass `--rules lean` when something else
+already loads an index of the bank at session start. The block in every
+rules file it writes then drops the `00-overview.md` import and shrinks
+to about 100 tokens: where the memory is, the memory index for selective
+loading, the command for logging work, and two rules (check
+`04-decisions.md` before a change, log the work after it). In
+`CLAUDE.md` next to `AGENTS.md` the block is just the `@AGENTS.md`
+import. The flag wins over the variable, and the default, `full`, is the
+block described above. A lean choice is saved as `rules.mode` in
+`config.yml`, so later runs and `doctor --fix` keep it until
+`--rules full` switches back. Switching rewrites only the managed block.
+
+## Freshness
+
+Each generated section records the files it was built from in
+`<store>/sources.json`, with a content hash per file and the hash of the
+generated block as written. Sections that summarize the whole tree
+(module map, file counts, folder structure, TODO totals, diagrams of the
+module graph) record one digest of every scanned file instead of a path
+list. `09-active-context.md` also records the current branch and the
+names of the task logs it lists. Nothing about sources is written into
+the Markdown.
+
+These hashes are a fast first check. A section they flag counts as stale
+only if rendering it again from the current scan would change its
+generated block, so a README edit or a new function that changes no
+scanned fact leaves the bank fresh. A commit that writes a task log
+does change `09-active-context.md`, which lists recent logs.
+
+`sync` regenerates only sections whose sources changed, whose generated
+block was edited by hand, or that have no record yet. `sync --full`
+regenerates all of them. Git-derived figures such as commit counts and
+churn are not file sources; they refresh whenever their section is
+regenerated, or with `--full`. `doctor` lists stale sections, and `init`
+finishes with a fresh record.
+
+Agent instruction files are not scanned: `AGENTS.md`, `CLAUDE.md`,
+`CLAUDE.local.md` and `GEMINI.md` at any depth, the root `.gitignore`,
+every rules file and tool folder in the targets table (`.claude/`,
+`.cursor/`, `.github/copilot-instructions.md` and the rest), the
+`.harness/` folder at the repository root (the hosting engine's own
+files), and the store itself. fieldbook writes some of these itself and a tool that runs
+it writes others right after `init`, so counting them would leave a new
+bank stale and make an edit to agent rules look like a code change. The
+rest of a folder that holds a nested store is scanned as usual: a store
+at `.github/fb` leaves `.github/workflows/` visible.
+
+## doctor --json
+
+`fieldbook doctor --json` prints one JSON object and makes no repairs.
+It exits 0 when the store exists. Otherwise it exits 1 and prints one of
+these instead of the full report:
+
+- before `init`: `{"schema": 1, "initialized": false, "root": ..., "store": ...}`
+- outside a git repository: `{"schema": 1, "initialized": false, "error": "not inside a git repository"}`
+- with an invalid `--store` or `FIELDBOOK_STORE`: `{"schema": 1, "initialized": false, "error": ...}`, where `error` says what is wrong with the path
+
+| Field | Meaning |
+|---|---|
+| `schema` | Version of this format; bumped when a field is renamed or removed |
+| `initialized`, `root`, `store` | Whether the store exists, the repository root, the store path relative to it |
+| `bank_dir`, `memory_index`, `sources_file` | Paths relative to the root |
+| `tokens` | `always_loaded` (00-overview.md with full rules, 0 with lean rules, which import nothing from the bank) and `total` estimates, at four characters per token |
+| `bank[]` | Every bank file: `file`, `path`, `tokens`, `unfilled` (count of `TODO:enrich`), `stale` (null or a reason) |
+| `stale[]` | `{section, reason}`, reason one of `sources`, `edited`, `unrecorded` |
+| `unfilled[]` | `{file, sections}` for files with narrative still to write |
+| `hooks` | `binary` (whether the binary exists), `binary_path`, and `hooks[]`, one object per git hook: `hook`, `path`, `installed`, `store`, `current` (installed for this store). The per-hook list is nested, so it is read as `hooks.hooks[]` |
+| `rules` | `mode` (`full` or `lean`), `requested` (the explicit list or null), `agents`, `targets` (configured files), `missing` |
+| `findings[]` | `{level, message, fixable}`, the same findings the text report shows |
+| `summary` | Counts of `errors`, `warnings` and `notes` |
 
 ## How the write path works
 
@@ -170,8 +308,8 @@ Exact, from static analysis and git, with a source beside each detailed fact:
 
 - Stack and versions, parsed from manifests
 - Module map and import graph
-- Project identity and README purpose
-- Entry points, environment variable names, scripts and HTTP routes
+- Project identity (from `package.json`, or `[project]` / `[tool.poetry]` in `pyproject.toml`) and README purpose
+- Entry points (including `pyproject.toml` console scripts), environment variable names, scripts and HTTP routes, with Express and Fastify mount prefixes resolved
 - Prisma, SQLAlchemy, Django, TypeORM, Sequelize and Drizzle models
 - Prisma, Alembic and conventional migration histories; GraphQL and OpenAPI contracts
 - Queue and cron workers, feature flags, and workspace package summaries
@@ -211,7 +349,7 @@ failure only when the corrupted value maps to a real commit in that repository.
 
 ## Loading budget
 
-Only `.fieldbook/bank/00-overview.md` is imported by the managed rules. The
+Only `<store>/bank/00-overview.md` is imported by the managed rules. The
 generated `memory-index.md` reports its current token estimate and lists every
 other bank file with a summary and estimate, so agents can load details only
 when needed.

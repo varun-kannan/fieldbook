@@ -13,7 +13,7 @@ export async function promote(argv: string[]): Promise<number> {
 
   const layout = await requireLayout();
   const e = await entryMod.byId(layout, id);
-  if (!e) { warn(`No hot entry with id ${id}. Try \`fieldbook search\` or look in .fieldbook/logs/hot/.`); return 1; }
+  if (!e) { warn(`No hot entry with id ${id}. Try \`fieldbook search\` or look in ${layout.storePath}/logs/hot/.`); return 1; }
 
   if (e.promoted_to) { warn(`${e.id} was already promoted as ${e.promoted_to}.`); return 1; }
 

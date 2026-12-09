@@ -5,7 +5,8 @@
  *  between what it inferred from your code and what you actually told it. */
 import { basename, join, relative } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { layoutFor, findRoot, binPath } from "../paths.ts";
+import { findRoot, binPath, storeLayout, type Layout } from "../paths.ts";
+import { migrateStore, ensureGitignore } from "../store.ts";
 import { DEFAULTS, render as renderConfig, type Config } from "../config.ts";
 import * as scan from "../scan/index.ts";
 import * as miner from "../git/mine.ts";
@@ -14,9 +15,10 @@ import * as rules from "../rules/inject.ts";
 import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as entryMod from "../logs/entry.ts";
+import * as sources from "../sources.ts";
 import { ask, confirm, heading, ok, say, step, table, warn, die, c, isTTY, closePrompt } from "../util/term.ts";
 import { atomicWrite } from "../util/fs.ts";
-import { sync } from "./sync.ts";
+import { sync, refreshBank } from "./sync.ts";
 
 export async function init(argv: string[]): Promise<number> {
   const force = argv.includes("--force");
@@ -25,7 +27,9 @@ export async function init(argv: string[]): Promise<number> {
 
   const root = await findRoot();
   if (!root) die("Not inside a git repository. Run `git init` first, or cd into your project.");
-  const layout = layoutFor(root);
+  const layout = await storeLayout(root);
+  const moved = await migrateStore(root, layout);
+  if (moved) say(moved);
 
   if ((await Bun.file(layout.config).exists()) && !force) {
     say("An existing Fieldbook store was found; migrating it with sync while preserving text outside managed blocks.");
@@ -38,12 +42,15 @@ export async function init(argv: string[]): Promise<number> {
   // ---- 1. scan first, so the interview can be sized and informed -----
   step("Scanning the repository...");
   const cfg: Config = structuredClone(DEFAULTS);
-  const s = await scan.run(root, cfg);
+  // Resolved before anything is written, so a bad FIELDBOOK_RULES stops
+  // init cleanly, and the memory index can say what the rules import.
+  cfg.rules.mode = rules.rulesMode();
+  const s = await scan.run(root, cfg, layout.storePath);
   const size = scan.sizeOf(s);
   ok(`${s.fileCount} files, ${s.graph.modules.length} modules, ${Object.keys(s.graph.languages).length} languages`);
 
   step("Mining git history...");
-  const mined = await miner.mine(root, 3);
+  const mined = await miner.mine(root, 3, layout.storePath);
   ok(mined.commits ? `${mined.commits} commits in the last 90 days, ${mined.authors.length} authors` : "No commit history yet");
 
   // ---- 2. interview ------------------------------------------------
@@ -58,7 +65,7 @@ export async function init(argv: string[]): Promise<number> {
     if (!good) {
       say("");
       warn("Nothing has been written. Correct the bank after init by editing");
-      warn("`.fieldbook/bank/*.md` outside the generated blocks, then run `fieldbook sync`.");
+      warn(`\`${layout.storePath}/bank/*.md\` outside the generated blocks, then run \`fieldbook sync\`.`);
       const proceed = await confirm("Write the store anyway so you can edit it?", true);
       if (!proceed) { closePrompt(); return 1; }
     }
@@ -71,17 +78,19 @@ export async function init(argv: string[]): Promise<number> {
   await atomicWrite(layout.config, renderConfig(cfg));
   await atomicWrite(join(layout.hot, ".gitkeep"), "");
   await atomicWrite(join(layout.digest, ".gitkeep"), "");
-  const written = await bank.writeBank(layout, s, mined, iv, projectName, { seed: true });
+  const written = await bank.writeBank(layout, s, mined, iv, projectName, { seed: true, rulesMode: cfg.rules.mode });
+  await sources.save(layout, await sources.recordOutputs(layout, await sources.build(layout, s)));
   ok(`${written.length} bank files written`);
 
   // ---- 5. rules ----------------------------------------------------
-  const detected = allTools ? rules.TARGETS : await rules.detect(root);
-  const injected = await rules.inject(root, detected);
-  cfg.rules.targets = detected.map((t) => t.file);
+  const sel = await rules.select(root, { allTools });
+  const injected = await rules.inject(root, sel.targets, layout.storePath, sel.agents, sel.mode);
+  cfg.rules.targets = rules.selectedFiles(sel);
+  cfg.rules.requested = sel.requested ?? [];
   await atomicWrite(layout.config, renderConfig(cfg));
 
   heading("Rules");
-  if (detected.length === 0) {
+  if (!sel.requested && sel.targets.length === 0) {
     table([["AGENTS.md", c.green("written")]]);
     say(c.gray("  No other agent tools detected. Use --all-tools to write every stub anyway."));
   } else {
@@ -90,14 +99,18 @@ export async function init(argv: string[]): Promise<number> {
 
   // ---- 6. hooks ----------------------------------------------------
   const bin = await hooks.installBinary();
-  const hookResults = await hooks.install(root);
+  const hookResults = await hooks.install(root, layout.storePath);
   heading("Hooks");
   table(hookResults.map((h) => [h.hook, c.green(h.action)]));
   if (bin) say(c.gray(`  binary: ${bin.path} (${bin.how})`));
   else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, and do nothing if fieldbook is not there.`);
 
   // ---- 7. gitignore + index ---------------------------------------
-  await ensureGitignore(root);
+  await ensureGitignore(root, layout.storePath);
+  // Rules files and .gitignore are not scanned, but hooks under a
+  // core.hooksPath inside the repository are; refresh whatever counted
+  // them so the bank starts fresh.
+  await refreshBank(layout, cfg);
   await indexer.save(layout, await indexer.build(layout));
 
   // ---- 8. what is missing -----------------------------------------
@@ -116,7 +129,7 @@ export async function init(argv: string[]): Promise<number> {
     say(`  An agent session will fill them in, or edit them by hand. The stack,`);
     say(`  module map and conventions above them are already exact.`);
   }
-  say(`${c.cyan("›")} Next: commit ${c.bold(".fieldbook/")} if you want the memory shared with your team.`);
+  say(`${c.cyan("›")} Next: commit ${c.bold(`${layout.storePath}/`)} if you want the memory shared with your team.`);
   say(`  Then make a change and run ${c.bold("fieldbook log --new")} to write your first entry.`);
   closePrompt();
   return 0;
@@ -162,23 +175,7 @@ function summarize(s: scan.Scan, mined: miner.Mined) {
   table(rows);
 }
 
-async function ensureGitignore(root: string) {
-  const path = join(root, ".gitignore");
-  const f = Bun.file(path);
-  const existing = (await f.exists()) ? await f.text() : "";
-  if (existing.includes(".fieldbook/index.json")) return;
-  const add = [
-    "",
-    "# fieldbook: generated, derivable from the markdown, rebuilt on demand.",
-    "# Committing it would conflict on every merge.",
-    ".fieldbook/index.json",
-    ".fieldbook/.state.json",
-    "",
-  ].join("\n");
-  await atomicWrite(path, existing.replace(/\s*$/, "") + add);
-}
-
-async function countTodos(layout: ReturnType<typeof layoutFor>): Promise<number> {
+async function countTodos(layout: Layout): Promise<number> {
   let n = 0;
   for (const f of bank.FILES) {
     const p = join(layout.bank, f);

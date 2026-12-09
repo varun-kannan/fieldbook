@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import type { Layout } from "../paths.ts";
 import type { Scan } from "../scan/index.ts";
-import type { Mined } from "../git/mine.ts";
+import { relativeTime, type Mined } from "../git/mine.ts";
+import type { RulesMode } from "../rules/inject.ts";
 import * as blocks from "../util/blocks.ts";
 import { erDiagram } from "../scan/details.ts";
 import { currentBranch } from "../util/sh.ts";
@@ -55,31 +56,53 @@ async function put(path: string, name: string, generated: string, scaffold: stri
  *  Putting curated prose inside a generated block would mean `sync` ate
  *  your words, which is exactly the failure managed blocks exist to
  *  prevent. */
+/**
+ *  `only` names the sections to regenerate (bank-relative paths, as in
+ *  sources.json). A section outside it is left as it is, unless its file
+ *  or generated block is missing, in which case it is written anyway.
+ *  The memory index is always rebuilt because it measures the others. */
 export async function writeBank(
   layout: Layout, scan: Scan, mined: Mined, iv: Interview, projectName: string,
-  opts: { seed?: boolean } = {},
+  opts: { seed?: boolean; only?: Set<string>; rulesMode?: RulesMode } = {},
 ): Promise<string[]> {
   await mkdir(layout.bank, { recursive: true });
   const written: string[] = [];
+  const keep = async (file: string, name?: string): Promise<boolean> => {
+    if (!opts.only || opts.only.has(file)) return false;
+    const f = Bun.file(join(layout.bank, file));
+    if (!(await f.exists())) return false;
+    return name === undefined || blocks.has(await f.text(), gen(name));
+  };
   const w = async (file: string, name: string, generated: string, scaffold: string) => {
+    if (file !== "memory-index.md" && (await keep(file, name))) return;
     const p = join(layout.bank, file);
     await put(p, name, generated, scaffold);
     written.push(p);
   };
+  const whole = async (file: string, content: string) => {
+    if (await keep(file)) return;
+    await atomicWrite(join(layout.bank, file), content);
+    written.push(join(layout.bank, file));
+  };
 
-  await w("00-overview.md", "overview", overview(scan, mined, projectName), seedOverview(projectName, iv, opts.seed ?? false));
-  await w("01-architecture.md", "architecture", architecture(scan, mined), seedArchitecture(iv, opts.seed ?? false));
-  await w("02-stack.md", "stack", stack(scan), scaffoldOf("Stack", "Languages, frameworks, versions and infrastructure. Generated; edit the manifests instead."));
-  await w("03-conventions.md", "conventions", conventionsDoc(scan, mined), scaffoldOf("Conventions", "How code is written here. The tools below are the source of truth; this file only records which ones govern the repo."));
-  await w("04-decisions.md", "decisions-header", decisionsHeader(), scaffoldDecisions());
-  await w("07-project-brief.md", "project-brief", safe(projectBrief(scan)), scaffoldOf("Project brief", "Scanned facts are regenerated. Human or agent notes belong outside the generated block."));
-  await w("08-system-patterns.md", "system-patterns", safe(systemPatterns(scan)), scaffoldOf("System patterns", "Routes, data, jobs, services, and diagrams proved from repository files."));
-  await w("09-active-context.md", "active-context", safe(await activeContext(layout, scan, mined)), scaffoldOf("Active context and progress", "Current repository state. No reason is inferred from activity."));
-  await w("10-security.md", "security", safe(security(scan)), scaffoldOf("Security", "Review pointers from dependencies and code signatures. These are facts and flags, not verdicts."));
-  await w("11-product-context.md", "product-context", safe(productContext(scan)), narrativeScaffold("Product context", ["Who uses this and what problem do they have?", "What are the key user flows?", "What outcomes and constraints define success?"]));
-  await w("12-progress.md", "progress", safe(progress(scan)), narrativeScaffold("Active work and next steps", ["What is in progress now?", "What should happen next, and why?", "What is blocked or deliberately deferred?"]));
-  await w("13-errors.md", "errors", "No scanned pitfalls. Task entries may append durable incidents and traps below this block.", narrativeScaffold("Errors and pitfalls", ["What failed, how did it present, and what fixed it?", "What should future work avoid or verify?"]));
-  await writeFeatures(layout, scan);
+  const r = await renderSections(layout, scan, mined, projectName);
+  const block = async (file: string, scaffold: string) => w(file, r[file]!.block!, r[file]!.content, scaffold);
+  await matchOverviewLede(join(layout.bank, "00-overview.md"), opts.rulesMode ?? "full");
+  await block("00-overview.md", seedOverview(projectName, iv, opts.seed ?? false, opts.rulesMode ?? "full"));
+  await block("01-architecture.md", seedArchitecture(iv, opts.seed ?? false));
+  await block("02-stack.md", scaffoldOf("Stack", "Languages, frameworks, versions and infrastructure. Generated; edit the manifests instead."));
+  await block("03-conventions.md", scaffoldOf("Conventions", "How code is written here. The tools below are the source of truth; this file only records which ones govern the repo."));
+  await block("04-decisions.md", scaffoldDecisions());
+  await block("07-project-brief.md", scaffoldOf("Project brief", "Scanned facts are regenerated. Human or agent notes belong outside the generated block."));
+  await block("08-system-patterns.md", scaffoldOf("System patterns", "Routes, data, jobs, services, and diagrams proved from repository files."));
+  await block("09-active-context.md", scaffoldOf("Active context and progress", "Current repository state. No reason is inferred from activity."));
+  await block("10-security.md", scaffoldOf("Security", "Review pointers from dependencies and code signatures. These are facts and flags, not verdicts."));
+  await block("11-product-context.md", narrativeScaffold("Product context", ["Who uses this and what problem do they have?", "What are the key user flows?", "What outcomes and constraints define success?"]));
+  await block("12-progress.md", narrativeScaffold("Active work and next steps", ["What is in progress now?", "What should happen next, and why?", "What is blocked or deliberately deferred?"]));
+  await block("13-errors.md", narrativeScaffold("Errors and pitfalls", ["What failed, how did it present, and what fixed it?", "What should future work avoid or verify?"]));
+  for (const { file, name } of featureGroups(scan)) {
+    await w(file, r[file]!.block!, r[file]!.content, narrativeScaffold(`Feature: ${name}`, ["What user need does this feature serve?", "What invariants and edge cases matter?"]));
+  }
 
   // Fully curated: seeded once, then left alone forever.
   if (opts.seed) {
@@ -88,16 +111,43 @@ export async function writeBank(
   }
   written.push(join(layout.bank, "05-glossary.md"), join(layout.bank, "06-gotchas.md"));
 
-  await atomicWrite(join(layout.bank, "flow.mmd"), flowchart(scan));
-  written.push(join(layout.bank, "flow.mmd"));
-  await atomicWrite(join(layout.bank, "er.mmd"), erDiagram(scan.details.models));
-  written.push(join(layout.bank, "er.mmd"));
-  const routeDiagram = routeFlow(scan);
-  if (routeDiagram) { await atomicWrite(join(layout.bank, "request-flow.mmd"), routeDiagram); written.push(join(layout.bank, "request-flow.mmd")); }
-  const packageDiagram = packageFlow(scan);
-  if (packageDiagram) { await atomicWrite(join(layout.bank, "packages.mmd"), packageDiagram); written.push(join(layout.bank, "packages.mmd")); }
-  await w("memory-index.md", "memory-index", await memoryIndex(layout), scaffoldOf("Memory index", "Load detailed files only when the task needs them."));
+  for (const file of ["flow.mmd", "er.mmd", "request-flow.mmd", "packages.mmd"]) if (r[file]) await whole(file, r[file]!.content);
+  await w("memory-index.md", "memory-index", await memoryIndex(layout, opts.rulesMode ?? "full"), scaffoldOf("Memory index", "Load detailed files only when the task needs them."));
   return written;
+}
+
+/** One section's generated output: the managed block's body (`block`
+ *  names it) for Markdown, the whole file for a diagram. */
+export type Rendered = { block?: string; content: string };
+
+/** Every generated section, keyed as in sources.json, rendered in memory.
+ *  writeBank writes exactly this, so the freshness check can render the
+ *  same thing and compare without touching the bank. */
+export async function renderSections(layout: Layout, scan: Scan, mined: Mined, projectName = ""): Promise<Record<string, Rendered>> {
+  // upsert trims block bodies, so the rendered body is trimmed the same way.
+  const b = (block: string, content: string): Rendered => ({ block, content: content.trim() });
+  const out: Record<string, Rendered> = {
+    "00-overview.md": b("overview", overview(scan, mined, projectName, layout.storePath)),
+    "01-architecture.md": b("architecture", architecture(scan, mined)),
+    "02-stack.md": b("stack", stack(scan)),
+    "03-conventions.md": b("conventions", conventionsDoc(scan, mined)),
+    "04-decisions.md": b("decisions-header", decisionsHeader()),
+    "07-project-brief.md": b("project-brief", safe(projectBrief(scan))),
+    "08-system-patterns.md": b("system-patterns", safe(systemPatterns(scan))),
+    "09-active-context.md": b("active-context", safe(await activeContext(layout, scan, mined))),
+    "10-security.md": b("security", safe(security(scan))),
+    "11-product-context.md": b("product-context", safe(productContext(scan))),
+    "12-progress.md": b("progress", safe(progress(scan))),
+    "13-errors.md": b("errors", "No scanned pitfalls. Task entries may append durable incidents and traps below this block."),
+    "flow.mmd": { content: flowchart(scan) },
+    "er.mmd": { content: erDiagram(scan.details.models) },
+  };
+  for (const { file, name, routes } of featureGroups(scan)) out[file] = b(`feature:${name}`, `## Detected routes\n\n${facts(routes)}`);
+  const routeDiagram = routeFlow(scan);
+  if (routeDiagram) out["request-flow.mmd"] = { content: routeDiagram };
+  const packageDiagram = packageFlow(scan);
+  if (packageDiagram) out["packages.mmd"] = { content: packageDiagram };
+  return out;
 }
 
 function mermaidId(value: string): string { return `n${Math.abs([...value].reduce((n, c) => (n * 31 + c.charCodeAt(0)) | 0, 7))}`; }
@@ -107,7 +157,7 @@ function routeFlow(scan: Scan): string {
   const lines = ["flowchart LR", "  %% Best-effort static view; dynamic registrations and runtime middleware may be missing."];
   const groups = new Map<string, typeof scan.details.routes>();
   for (const route of scan.details.routes.slice(0, 24)) {
-    const key = (route.value.split(/\s+/)[1] ?? "/").split("/").filter(Boolean)[0] ?? "root";
+    const key = routeArea(route);
     const found = groups.get(key) ?? []; found.push(route); groups.set(key, found);
   }
   for (const [group, routes] of groups) {
@@ -150,22 +200,26 @@ function progress(scan: Scan): string {
   return markers || "_No open work markers detected._";
 }
 
-async function writeFeatures(layout: Layout, scan: Scan): Promise<void> {
-  const dir = join(layout.bank, "features");
-  await mkdir(dir, { recursive: true });
+/** The feature area a route belongs to: its first literal path segment.
+ *  Parameters (`:id`, `{id}`, `[id]`, `<id>`, `*`) name no area. */
+function routeArea(route: { value: string }): string {
+  const path = route.value.split(/\s+/)[1] ?? "/";
+  return path.split("/").find((part) => part && !/^[:{[<*]/.test(part)) ?? "root";
+}
+
+/** Route groups and the feature file each one is written to, keyed the
+ *  same way sources.json records them. */
+export function featureGroups(scan: Scan): { file: string; name: string; routes: typeof scan.details.routes }[] {
   const groups = new Map<string, typeof scan.details.routes>();
   for (const route of scan.details.routes) {
-    const path = route.value.split(/\s+/)[1] ?? "root";
-    const key = path.split("/").filter(Boolean)[0] ?? "root";
+    const key = routeArea(route);
     const found = groups.get(key) ?? [];
     found.push(route);
     groups.set(key, found);
   }
-  for (const [name, routes] of [...groups].slice(0, 20)) {
-    const path = join(dir, `${name.replace(/[^a-z0-9-]/gi, "-").toLowerCase()}.md`);
-    const existing = (await Bun.file(path).exists()) ? await Bun.file(path).text() : narrativeScaffold(`Feature: ${name}`, ["What user need does this feature serve?", "What invariants and edge cases matter?"]);
-    await atomicWrite(path, blocks.upsert(existing, gen(`feature:${name}`), `## Detected routes\n\n${facts(routes)}`));
-  }
+  // A file name never starts with "-", which would read as a flag to tools.
+  const fileName = (name: string) => name.replace(/[^a-z0-9-]/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "root";
+  return [...groups].slice(0, 20).map(([name, routes]) => ({ file: `features/${fileName(name)}.md`, name, routes }));
 }
 
 const safe = (value: string) => redact(value, { entropyWarning: false }).text;
@@ -174,7 +228,7 @@ const facts = (xs: { value: string; source: string; inferred?: boolean }[]) => x
 
 function projectBrief(scan: Scan): string {
   const d = scan.details;
-  return `## Identity\n\n${fact(d.project.name)}\n${d.project.description ? fact(d.project.description) : ""}\n${d.project.purpose ? fact(d.project.purpose) : ""}\n\n## Structure map\n\n${facts(d.structure)}\n\n## Entry points\n\n${bullets(scan.graph.entrypoints.map((x) => `\`${x}\` _[source: file path]_`))}\n\n## Monorepo packages and apps\n\n${bullets(scan.workspaces.map((x) => `\`${x}\` _[source: workspace manifest]_`))}`;
+  return `## Identity\n\n${fact(d.project.name)}\n${d.project.description ? fact(d.project.description) : ""}\n${d.project.purpose ? fact(d.project.purpose) : ""}\n\n## Structure map\n\n${facts(d.structure)}\n\n## Entry points\n\n${bullets([...d.entrypoints.map((x) => `\`${x.value}\` _[source: \`${x.source}\`]_`), ...scan.graph.entrypoints.map((x) => `\`${x}\` _[source: file path]_`)])}\n\n## Monorepo packages and apps\n\n${bullets(scan.workspaces.map((x) => `\`${x}\` _[source: workspace manifest]_`))}`;
 }
 
 function systemPatterns(scan: Scan): string {
@@ -194,22 +248,28 @@ async function activeContext(layout: Layout, scan: Scan, mined: Mined): Promise<
   const todo = Object.entries(scan.details.todos).sort((a, b) => b[1] - a[1]).map(([area, n]) => `- \`${area}\`: ${n}`).join("\n") || "_No TODO or FIXME markers detected._";
   let logs: string[] = [];
   try { logs = (await Array.fromAsync(new Bun.Glob("*.md").scan({ cwd: layout.hot }))).sort().slice(-8); } catch { /* absent on first init */ }
-  const hot = mined.churn.slice(0, 10).map((x) => `- \`${x.path}\`: ${x.commits} commits _[source: git history, ${mined.since || "available history"}]_`).join("\n") || "_No git activity detected._";
-  return `## Current branch\n\n- \`${branch}\` _[source: git]_\n\n## Open work markers\n\n${todo}\n\n## Recent task logs\n\n${bullets(logs.map((x) => `\`${x}\` _[source: .fieldbook/logs/hot]_`))}\n\n## Activity\n\n${hot}\n\nContributors: ${mined.authors.length} named contributors in the scanned history. _[source: git author names; emails excluded]_\n\nRecent commit subjects:\n\n${bullets(mined.messageStyle.sampleSubjects.map((x) => `\`${x}\` _[source: git log]_`))}`;
+  // The mining window is not an age; the newest commit's date is.
+  const age = relativeTime(mined.newest);
+  const label = age ? `git history, newest commit ${age}` : "git history";
+  const hot = mined.churn.slice(0, 10).map((x) => `- \`${x.path}\`: ${x.commits} commits _[source: ${label}]_`).join("\n") || "_No git activity detected._";
+  return `## Current branch\n\n- \`${branch}\` _[source: git]_\n\n## Open work markers\n\n${todo}\n\n## Recent task logs\n\n${bullets(logs.map((x) => `\`${x}\` _[source: ${layout.storePath}/logs/hot]_`))}\n\n## Activity\n\n${hot}\n\nContributors: ${mined.authors.length} named contributors in the scanned history. _[source: git author names; emails excluded]_\n\nRecent commit subjects:\n\n${bullets(mined.messageStyle.sampleSubjects.map((x) => `\`${x}\` _[source: git log]_`))}`;
 }
 
 function security(scan: Scan): string {
   return `## Configuration names\n\nValues are never copied.\n\n${facts(scan.details.env)}\n\n## Review pointers\n\n${facts(scan.details.security)}\n\n## CI and infrastructure\n\n${facts([...scan.details.ci, ...scan.details.infra])}`;
 }
 
-async function memoryIndex(layout: Layout): Promise<string> {
+async function memoryIndex(layout: Layout, mode: RulesMode): Promise<string> {
   let names: string[] = [];
   try { names = (await Array.fromAsync(new Bun.Glob("**/*.{md,mmd}").scan({ cwd: layout.bank }))).sort().filter((x) => x !== "memory-index.md"); } catch { /* first write */ }
-  const summaries: Record<string, string> = { "00-overview.md": "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, contracts, migrations, and diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "11-product-context.md": "Users, problems, key flows, success criteria, and scanned evidence.", "12-progress.md": "Current work, next steps, blockers, and open markers.", "13-errors.md": "Durable failures, fixes, and pitfalls for future changes.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped detected-model entity relationship diagram.", "request-flow.mmd": "Capped HTTP route-group to imported-module flows.", "packages.mmd": "Workspace package and app dependency graph." };
+  const summaries: Record<string, string> = { "00-overview.md": mode === "lean" ? "Operating rules and repository shape. Read it first." : "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, contracts, migrations, and diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "11-product-context.md": "Users, problems, key flows, success criteria, and scanned evidence.", "12-progress.md": "Current work, next steps, blockers, and open markers.", "13-errors.md": "Durable failures, fixes, and pitfalls for future changes.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped detected-model entity relationship diagram.", "request-flow.mmd": "Capped HTTP route-group to imported-module flows.", "packages.mmd": "Workspace package and app dependency graph." };
   const rows: string[] = [];
   for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); const summary = summaries[name] ?? (name.startsWith("features/") ? "Detected routes and narrative for one feature area." : "Repository memory."); rows.push(`| \`${name}\` | ${summary} | ~${Math.ceil(body.length / 4)} |`); }
   const always = await Bun.file(join(layout.bank, "00-overview.md")).text();
-  return `## Loading budget\n\nOnly \`00-overview.md\` is imported automatically. Its current estimate is ~${Math.ceil(always.length / 4)} tokens. Everything below is on demand.\n\n| File | Summary | Estimated tokens |\n|---|---|---:|\n${rows.join("\n")}`;
+  const loaded = mode === "lean"
+    ? `Nothing here is imported automatically. Start with \`00-overview.md\`, currently ~${Math.ceil(always.length / 4)} tokens; everything below is on demand.`
+    : `Only \`00-overview.md\` is imported automatically. Its current estimate is ~${Math.ceil(always.length / 4)} tokens. Everything below is on demand.`;
+  return `## Loading budget\n\n${loaded}\n\n| File | Summary | Estimated tokens |\n|---|---|---:|\n${rows.join("\n")}`;
 }
 
 async function writeOnce(path: string, content: string) {
@@ -223,8 +283,24 @@ function scaffoldOf(title: string, lede: string) {
   return `# ${title}\n\n${lede}\n\n`;
 }
 
-function seedOverview(name: string, iv: Interview, seed: boolean) {
-  const head = `# ${name}\n\nThis file is imported into your agent rules, so it is the one page every\nagent session reads before touching code. Keep it short enough to stay read.\n\n`;
+/** The overview's opening line depends on whether the rules import it. */
+const OVERVIEW_LEDE: Record<RulesMode, string> = {
+  full: "This file is imported into your agent rules, so it is the one page every\nagent session reads before touching code. Keep it short enough to stay read.",
+  lean: "Your agent rules do not import this file (lean rules); they point agents at\nthe memory index, which says to start here. Keep it short enough to stay read.",
+};
+
+/** Swap the other mode's lede for this one. Only fieldbook's own exact
+ *  wording is replaced; a lede someone rewrote is theirs. */
+async function matchOverviewLede(path: string, mode: RulesMode): Promise<void> {
+  const f = Bun.file(path);
+  if (!(await f.exists())) return;
+  const text = await f.text();
+  const other = OVERVIEW_LEDE[mode === "lean" ? "full" : "lean"];
+  if (text.includes(other)) await atomicWrite(path, text.replace(other, () => OVERVIEW_LEDE[mode]));
+}
+
+function seedOverview(name: string, iv: Interview, seed: boolean, mode: RulesMode) {
+  const head = `# ${name}\n\n${OVERVIEW_LEDE[mode]}\n\n`;
   if (!seed) return head;
   return `${head}## What this is\n\n${orTodo(iv.what, "Two sentences: what this does, and for what.")}\n\n## Who uses it\n\n${orTodo(iv.who, "Internal service, public API, CLI, library.")}\n\n## Before you change anything\n\n${iv.dontTouch.trim() ? `**Do not touch:** ${iv.dontTouch.trim()}` : `${TODO}\n_What should nobody touch without asking? This is the highest-value line in the bank._`}\n\n${iv.breaks.trim() ? `**What newcomers break first:** ${iv.breaks.trim()}\n\n` : ""}`;
 }
@@ -255,7 +331,7 @@ function scaffoldDecisions() {
   return `# Decisions\n\nArchitecture decision records. Entries arrive here two ways: written by\nhand, or promoted out of an expiring task log. Promotion is the point of\nthe retention system.\n\n`;
 }
 
-function overview(scan: Scan, mined: Mined, name: string): string {
+function overview(scan: Scan, mined: Mined, name: string, store: string): string {
   const langs = Object.entries(scan.graph.languages)
     .filter(([l]) => !["Markdown", "YAML"].includes(l))
     .sort((a, b) => b[1] - a[1]).slice(0, 4).map(([l]) => l).join(", ");
@@ -269,7 +345,7 @@ Full module map in \`01-architecture.md\`.
 
 ## How to record your work
 
-After making a change, append a task entry to \`.fieldbook/logs/hot/\`.
+After making a change, append a task entry to \`${store}/logs/hot/\`.
 One file per task, not per commit. Frontmatter first, then the sections:
 
 \`\`\`yaml
@@ -349,6 +425,9 @@ function dependencyRole(name: string): string {
   return "other";
 }
 
+/** Conventions derived from config files and from patterns across commit
+ *  subjects. Individual subjects are activity, not conventions, so they
+ *  appear in 09-active-context.md instead. */
 function conventionsDoc(scan: Scan, mined: Mined): string {
   const tools = scan.conventions.map((c) => {
     const notes = c.notes.length ? `: ${c.notes.join("; ")}` : "";
@@ -371,9 +450,7 @@ summary here, which is why this section stays a list of pointers.
 
 ## Commit messages
 
-${commitNote}
-
-${style.sampleSubjects.length ? `Recent subjects:\n\n${bullets(style.sampleSubjects.map((s) => `\`${s}\``))}` : ""}`;
+${commitNote}`;
 }
 
 function decisionsHeader(): string {

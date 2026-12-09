@@ -1,12 +1,13 @@
 /** Store configuration. Written at init, hand-editable afterwards. */
 import type { Layout } from "./paths.ts";
+import type { RulesMode } from "./rules/inject.ts";
 
 export type Config = {
   version: number;
   retention: { hot_days: number; prompt_every_days: number };
   redaction: { enabled: boolean; entropy_warning: boolean; paths: string[] };
   scan: { ignore: string[]; max_files: number };
-  rules: { targets: string[] };
+  rules: { targets: string[]; requested: string[]; mode: RulesMode };
 };
 
 export const DEFAULTS: Config = {
@@ -21,7 +22,7 @@ export const DEFAULTS: Config = {
     ],
     max_files: 20000,
   },
-  rules: { targets: [] },
+  rules: { targets: [], requested: [], mode: "full" },
 };
 
 export async function load(layout: Layout): Promise<Config> {
@@ -57,7 +58,11 @@ function merge(base: Config, raw: unknown): Config {
       ignore: arr(sec("scan").ignore, base.scan.ignore),
       max_files: num(sec("scan").max_files, base.scan.max_files),
     },
-    rules: { targets: arr(sec("rules").targets, base.rules.targets) },
+    rules: {
+      targets: arr(sec("rules").targets, base.rules.targets),
+      requested: arr(sec("rules").requested, base.rules.requested),
+      mode: sec("rules").mode === "lean" ? "lean" : base.rules.mode,
+    },
   };
 }
 
@@ -93,5 +98,11 @@ rules:
   # Tool files that receive a stub pointing at AGENTS.md. Detected at
   # init; add more by hand and run \`fieldbook sync\`.
   targets:${glob(cfg.rules.targets)}
-`;
+${cfg.rules.requested.length ? `  # Set from FIELDBOOK_TARGETS or --targets. Only these names are
+  # written and nothing is detected. Delete the list to detect again.
+  requested:${glob(cfg.rules.requested)}
+` : ""}${cfg.rules.mode === "lean" ? `  # Set from FIELDBOOK_RULES or --rules. The rules block stays short and
+  # does not import 00-overview.md. Delete the line for the full rules.
+  mode: lean
+` : ""}`;
 }

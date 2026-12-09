@@ -3,7 +3,7 @@
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
 import { relative, join } from "node:path";
-import { requireLayout, binPath } from "../paths.ts";
+import { requireLayout, binPath, findRoot, storeLayout, type Layout } from "../paths.ts";
 import { load } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
 import * as pendingMod from "../logs/pending.ts";
@@ -12,19 +12,40 @@ import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as blocks from "../util/blocks.ts";
 import { FILES } from "../bank/write.ts";
+import * as scan from "../scan/index.ts";
+import * as sources from "../sources.ts";
+import { ensureGitignore } from "../store.ts";
 import { redact } from "../redact.ts";
 import { commitExists, hasCommits } from "../util/sh.ts";
 import { heading, say, ok, warn, c, confirm, isTTY, closePrompt } from "../util/term.ts";
 
 type Finding = { level: "error" | "warn" | "info"; msg: string; fix?: () => Promise<string> };
 
+/** Bumped when a field in `doctor --json` is renamed or removed. */
+export const JSON_SCHEMA = 1;
+
 export async function doctor(argv: string[]): Promise<number> {
   const wantFix = argv.includes("--fix");
-  const layout = await requireLayout();
+  const json = argv.includes("--json");
+  let layout: Layout;
+  if (json) {
+    // A caller probing a repository before init gets JSON, not a prose error.
+    const root = await findRoot();
+    if (!root) { say(JSON.stringify({ schema: JSON_SCHEMA, initialized: false, error: "not inside a git repository" }, null, 2)); return 1; }
+    layout = await storeLayout(root);
+    if (!(await Bun.file(layout.config).exists())) {
+      say(JSON.stringify({ schema: JSON_SCHEMA, initialized: false, root, store: layout.storePath }, null, 2));
+      return 1;
+    }
+  } else {
+    layout = await requireLayout();
+  }
   const cfg = await load(layout);
+  const sel = await rules.select(layout.root, { saved: cfg.rules.requested, savedMode: cfg.rules.mode });
+  const reinject = async (what: string) => { await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode); return what; };
   const findings: Finding[] = [];
 
-  heading("fieldbook doctor");
+  if (!json) heading("fieldbook doctor");
 
   // --- bank ------------------------------------------------------
   for (const f of FILES) {
@@ -93,18 +114,24 @@ export async function doctor(argv: string[]): Promise<number> {
   }
 
   // --- rules -----------------------------------------------------
+  // AGENTS.md is only expected when it is a target; with an explicit
+  // list that leaves it out, creating it would be the very litter the
+  // list exists to prevent.
   const agentsPath = join(layout.root, "AGENTS.md");
-  if (!(await Bun.file(agentsPath).exists())) {
-    findings.push({ level: "error", msg: "AGENTS.md is missing. Agents have no rules to read.", fix: async () => { await rules.inject(layout.root, await rules.detect(layout.root)); return "reinjected rules"; } });
-  } else {
+  if (sel.agents && !(await Bun.file(agentsPath).exists())) {
+    findings.push({ level: "error", msg: "AGENTS.md is missing. Agents have no rules to read.", fix: () => reinject("reinjected rules") });
+  } else if (sel.agents) {
     const text = await Bun.file(agentsPath).text();
     if (!blocks.has(text, blocks.markers("rules", "html"))) {
-      findings.push({ level: "warn", msg: "AGENTS.md exists but has no fieldbook block. Someone removed the markers.", fix: async () => { await rules.inject(layout.root, await rules.detect(layout.root)); return "reinjected rules"; } });
+      findings.push({ level: "warn", msg: "AGENTS.md exists but has no fieldbook block. Someone removed the markers.", fix: () => reinject("reinjected rules") });
     }
   }
+  const missingTargets: string[] = [];
   for (const target of cfg.rules.targets) {
     const p = join(layout.root, target);
-    if (!(await Bun.file(p).exists())) findings.push({ level: "warn", msg: `Configured rules target ${target} is missing.`, fix: async () => { await rules.inject(layout.root, await rules.detect(layout.root)); return `restored ${target}`; } });
+    if (await Bun.file(p).exists()) continue;
+    missingTargets.push(target);
+    findings.push({ level: "warn", msg: `Configured rules target ${target} is missing.`, fix: () => reinject(`restored ${target}`) });
   }
 
   // --- hooks -----------------------------------------------------
@@ -114,12 +141,29 @@ export async function doctor(argv: string[]): Promise<number> {
       fix: async () => { const r = await hooks.installBinary(); return r ? `installed ${r.path}` : "could not install a binary"; },
     });
   }
-  const missingHooks = await hooks.missing(layout.root);
-  for (const hook of missingHooks) findings.push({
-    level: "warn",
-    msg: `${hook.hook} is not installed at the effective hooks path ${relative(layout.root, hook.path)}.`,
-    fix: async () => { await hooks.install(layout.root); return "installed Fieldbook hooks"; },
-  });
+  const hookState = await hooks.state(layout.root);
+  for (const hook of hookState) {
+    if (!hook.installed) {
+      findings.push({
+        level: "warn",
+        msg: `${hook.hook} is not installed at the effective hooks path ${relative(layout.root, hook.path)}.`,
+        fix: async () => { await hooks.install(layout.root, layout.storePath); return "installed Fieldbook hooks"; },
+      });
+    } else if (hook.store !== layout.storePath) {
+      findings.push({
+        level: "warn",
+        msg: `${hook.hook} records commits into ${hook.store}/, not this store at ${layout.storePath}/.`,
+        fix: async () => { await hooks.install(layout.root, layout.storePath); return `pointed hooks at ${layout.storePath}/`; },
+      });
+    }
+  }
+
+  // --- freshness -------------------------------------------------
+  const scanned = await scan.run(layout.root, cfg, layout.storePath);
+  const stale = await sources.staleWithReasons(layout, await sources.read(layout), await sources.build(layout, scanned));
+  if (stale.length) {
+    findings.push({ level: "info", msg: `${stale.length} generated section${stale.length === 1 ? " is" : "s are"} stale: ${stale.map((x) => x.section).join(", ")}. Run \`fieldbook sync\`.` });
+  }
 
   // --- index -----------------------------------------------------
   const idxFile = Bun.file(layout.index);
@@ -137,14 +181,18 @@ export async function doctor(argv: string[]): Promise<number> {
   // --- gitignore -------------------------------------------------
   const gi = join(layout.root, ".gitignore");
   const giText = (await Bun.file(gi).exists()) ? await Bun.file(gi).text() : "";
-  if (!giText.includes(".fieldbook/index.json")) {
+  if (!giText.split(/\r?\n/).includes(`${layout.storePath}/index.json`)) {
     findings.push({
       level: "warn", msg: "index.json is not gitignored. Committing it conflicts on every merge.",
-      fix: async () => { await Bun.write(gi, `${giText.replace(/\s*$/, "")}\n\n# fieldbook: generated, rebuilt on demand\n.fieldbook/index.json\n.fieldbook/.state.json\n`); return "gitignored the index"; },
+      fix: async () => { await ensureGitignore(layout.root, layout.storePath); return "gitignored the index"; },
     });
   }
 
   // --- report ----------------------------------------------------
+  if (json) {
+    say(JSON.stringify(await jsonReport(layout, sel, cfg.rules.targets, missingTargets, hookState, stale, findings), null, 2));
+    return 0;
+  }
   report(findings);
 
   const fixable = findings.filter((f) => f.fix);
@@ -160,6 +208,53 @@ export async function doctor(argv: string[]): Promise<number> {
   }
   closePrompt();
   return 0;
+}
+
+/** The machine-readable status. Field names are part of the interface
+ *  other tools read; see the README before renaming any. */
+async function jsonReport(
+  layout: Layout, sel: rules.Selection, targets: string[], missingTargets: string[],
+  hookState: hooks.HookState[], stale: { section: string; reason: sources.StaleReason }[], findings: Finding[],
+) {
+  const staleBy = new Map(stale.map((x) => [x.section, x.reason]));
+  const names = (await Array.fromAsync(new Bun.Glob("**/*.{md,mmd}").scan({ cwd: layout.bank })).catch(() => [] as string[])).sort();
+  const bank = [];
+  for (const file of names) {
+    const text = await Bun.file(join(layout.bank, file)).text();
+    bank.push({
+      file,
+      path: `${layout.storePath}/bank/${file}`,
+      tokens: Math.ceil(text.length / 4),
+      unfilled: text.split("<!-- TODO:enrich -->").length - 1,
+      stale: staleBy.get(file) ?? null,
+    });
+  }
+  const count = (level: Finding["level"]) => findings.filter((f) => f.level === level).length;
+  return {
+    schema: JSON_SCHEMA,
+    initialized: true,
+    root: layout.root,
+    store: layout.storePath,
+    bank_dir: `${layout.storePath}/bank`,
+    memory_index: `${layout.storePath}/bank/memory-index.md`,
+    sources_file: `${layout.storePath}/sources.json`,
+    tokens: {
+      // Lean rules import nothing from the bank.
+      always_loaded: sel.mode === "lean" ? 0 : bank.find((b) => b.file === "00-overview.md")?.tokens ?? 0,
+      total: bank.reduce((n, b) => n + b.tokens, 0),
+    },
+    bank,
+    stale,
+    unfilled: bank.filter((b) => b.unfilled > 0).map((b) => ({ file: b.file, sections: b.unfilled })),
+    hooks: {
+      binary: await hooks.binaryPresent(),
+      binary_path: binPath(),
+      hooks: hookState.map((h) => ({ hook: h.hook, path: h.path, installed: h.installed, store: h.store, current: h.installed && h.store === layout.storePath })),
+    },
+    rules: { mode: sel.mode, requested: sel.requested, agents: sel.agents, targets, missing: missingTargets },
+    findings: findings.map((f) => ({ level: f.level, message: f.msg, fixable: Boolean(f.fix) })),
+    summary: { errors: count("error"), warnings: count("warn"), notes: count("info") },
+  };
 }
 
 function report(findings: Finding[]) {

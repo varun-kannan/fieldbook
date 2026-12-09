@@ -6,10 +6,13 @@
  *  it were. All exact, all model-free. */
 import { git, hasCommits } from "../util/sh.ts";
 import { sep } from "node:path";
+import { STORE } from "../paths.ts";
 
 export type Mined = {
   commits: number;
   since: string;
+  /** Author date of the newest commit mined, ISO 8601, or "" for none. */
+  newest: string;
   churn: { path: string; commits: number }[];
   owners: { path: string; author: string; share: number }[];
   messageStyle: { conventional: boolean; prefixes: { prefix: string; count: number }[]; sampleSubjects: string[] };
@@ -17,8 +20,8 @@ export type Mined = {
   firstCommit: string;
 };
 
-const EMPTY: Mined = {
-  commits: 0, since: "", churn: [], owners: [],
+export const EMPTY: Mined = {
+  commits: 0, since: "", newest: "", churn: [], owners: [],
   messageStyle: { conventional: false, prefixes: [], sampleSubjects: [] },
   authors: [], firstCommit: "",
 };
@@ -32,11 +35,11 @@ function topDir(path: string): string {
   return parts[0] ?? "(root)";
 }
 
-export async function mine(root: string, months = 12): Promise<Mined> {
+export async function mine(root: string, months = 12, store = STORE): Promise<Mined> {
   if (!(await hasCommits())) return EMPTY;
 
   const since = `${months} months ago`;
-  const log = await git("-C", root, "log", `--since=${since}`, "--format=%x01%H%x02%an%x02%s", "--name-only");
+  const log = await git("-C", root, "log", `--since=${since}`, "--format=%x01%H%x02%an%x02%aI%x02%s", "--name-only");
   if (!log) return EMPTY;
 
   const churn = new Map<string, Set<string>>();
@@ -44,13 +47,16 @@ export async function mine(root: string, months = 12): Promise<Mined> {
   const authors = new Map<string, number>();
   const subjects: string[] = [];
   let commits = 0;
+  let newest = "";
 
   for (const chunk of log.split("\x01")) {
     if (!chunk.trim()) continue;
     const nl = chunk.indexOf("\n");
     const header = nl === -1 ? chunk : chunk.slice(0, nl);
-    const [sha = "", author = "", subject = ""] = header.split("\x02");
+    const [sha = "", author = "", date = "", subject = ""] = header.split("\x02");
     if (!sha) continue;
+    // git log lists newest first.
+    if (!newest) newest = date;
     commits += 1;
     authors.set(author, (authors.get(author) ?? 0) + 1);
     if (subject) subjects.push(subject);
@@ -58,7 +64,7 @@ export async function mine(root: string, months = 12): Promise<Mined> {
     const files = nl === -1 ? [] : chunk.slice(nl + 1).split("\n").map((f) => f.trim()).filter(Boolean);
     const touched = new Set<string>();
     for (const f of files) {
-      if (f.startsWith(".fieldbook/")) continue;
+      if (f.startsWith(`${store}/`) || f.startsWith(`${STORE}/`)) continue;
       touched.add(topDir(f));
     }
     for (const dir of touched) {
@@ -86,12 +92,25 @@ export async function mine(root: string, months = 12): Promise<Mined> {
   return {
     commits,
     since,
+    newest,
     churn: churnList,
     owners,
     messageStyle: styleOf(subjects),
     authors: [...authors.entries()].map(([name, c]) => ({ name, commits: c })).sort((a, b) => b.commits - a.commits).slice(0, 12),
     firstCommit,
   };
+}
+
+/** How long ago `iso` was, in the largest whole unit. */
+export function relativeTime(iso: string, now = Date.now()): string {
+  const then = Date.parse(iso);
+  if (!iso || Number.isNaN(then)) return "";
+  const seconds = Math.max(0, Math.floor((now - then) / 1000));
+  if (seconds < 60) return "just now";
+  const units: [string, number][] = [["year", 365 * 86400], ["month", 30 * 86400], ["day", 86400], ["hour", 3600], ["minute", 60]];
+  const [unit, size] = units.find(([, size]) => seconds >= size)!;
+  const n = Math.floor(seconds / size);
+  return `${n} ${unit}${n === 1 ? "" : "s"} ago`;
 }
 
 const CONVENTIONAL = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]*\))?!?:\s/;

@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { mkdir, chmod, stat, realpath, rename, rm } from "node:fs/promises";
 import { git } from "../util/sh.ts";
-import { binPath } from "../paths.ts";
+import { binPath, STORE, validateStore } from "../paths.ts";
 import * as blocks from "../util/blocks.ts";
 import { atomicWrite } from "../util/fs.ts";
 
@@ -26,18 +26,29 @@ export async function hooksDir(root: string): Promise<string> {
 /** The command a hook runs. Resolution order is deliberate: the installed
  *  binary first, then anything on PATH. There is no package-runner
  *  fallback: the bare npm name "fieldbook" belongs to an unrelated
- *  package, and running it on every commit would execute foreign code. */
-function script(hook: HookName, bin: string): string {
+ *  package, and running it on every commit would execute foreign code.
+ *
+ *  The store is baked in so a commit made from a shell without
+ *  FIELDBOOK_STORE still lands in the store the hook was installed for.
+ *  install() passes it through validateStore, which limits it to
+ *  characters that need no shell escaping. */
+function script(hook: HookName, bin: string, store: string): string {
   return [
     `if [ -x "${bin}" ]; then`,
-    `  "${bin}" hook ${hook} "$@" || true`,
+    `  "${bin}" hook ${hook} --store "${store}" "$@" || true`,
     `elif command -v fieldbook >/dev/null 2>&1; then`,
-    `  fieldbook hook ${hook} "$@" || true`,
+    `  fieldbook hook ${hook} --store "${store}" "$@" || true`,
     `fi`,
   ].join("\n");
 }
 
-export async function install(root: string): Promise<HookResult[]> {
+/** Install or refresh the hooks. With `existingOnly`, only hooks that
+ *  already carry a fieldbook block are rewritten: sync uses it to move
+ *  hooks to a new store without reinstalling hooks someone removed. */
+export async function install(root: string, store = STORE, opts: { existingOnly?: boolean } = {}): Promise<HookResult[]> {
+  // The store is written inside double quotes in a shell script. Callers
+  // validate it already; checking here too means no caller can forget.
+  store = await validateStore(root, store);
   const dir = await hooksDir(root);
   await mkdir(dir, { recursive: true });
   const bin = binPath();
@@ -49,18 +60,19 @@ export async function install(root: string): Promise<HookResult[]> {
     const had = await f.exists();
     const existing = had ? await f.text() : "";
     const m = blocks.markers(`hook:${hook}`, "hash");
+    if (opts.existingOnly && !blocks.has(existing, m)) continue;
 
     let next: string;
     if (blocks.has(existing, m)) {
-      next = blocks.upsert(existing, m, script(hook, bin));
+      next = blocks.upsert(existing, m, script(hook, bin, store));
     } else if (!had || !existing.trim()) {
-      next = blocks.upsert("#!/bin/sh\n", m, script(hook, bin));
+      next = blocks.upsert("#!/bin/sh\n", m, script(hook, bin, store));
     } else {
       const base = existing.startsWith("#!") ? existing : `#!/bin/sh\n${existing}`;
       const newline = base.indexOf("\n");
       const shebang = base.slice(0, newline);
       const body = base.slice(newline + 1).replace(/\s+$/, "");
-      const managed = blocks.upsert("", m, script(hook, bin)).trim();
+      const managed = blocks.upsert("", m, script(hook, bin, store)).trim();
       // The original runs in a subshell so even `exit` or `exec` cannot
       // make Fieldbook unreachable. Its status is preserved exactly.
       next = `${shebang}\n(\n${body}\n)\nfieldbook_status=$?\n${managed}\nexit "$fieldbook_status"\n`;
@@ -81,6 +93,25 @@ export async function missing(root: string): Promise<{ hook: HookName; path: str
     const file = Bun.file(path);
     const text = (await file.exists()) ? await file.text() : "";
     if (!blocks.has(text, blocks.markers(`hook:${hook}`, "hash"))) out.push({ hook, path });
+  }
+  return out;
+}
+
+export type HookState = { hook: HookName; path: string; installed: boolean; store: string | null };
+
+/** What each hook would do on the next commit, including the store it
+ *  was installed for. A block without `--store` predates the option and
+ *  therefore uses the default store. */
+export async function state(root: string): Promise<HookState[]> {
+  const dir = await hooksDir(root);
+  const out: HookState[] = [];
+  for (const hook of HOOKS) {
+    const path = join(dir, hook);
+    const file = Bun.file(path);
+    const text = (await file.exists()) ? await file.text() : "";
+    const block = blocks.read(text, blocks.markers(`hook:${hook}`, "hash"));
+    if (block === null) { out.push({ hook, path, installed: false, store: null }); continue; }
+    out.push({ hook, path, installed: true, store: /--store "([^"]+)"/.exec(block)?.[1] ?? STORE });
   }
   return out;
 }

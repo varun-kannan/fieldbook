@@ -1,5 +1,6 @@
 /** Stack detection from manifests. Exact, and needs no model. */
 import { join } from "node:path";
+import { parseToml, stringOf, tableOf, type TomlTable } from "./toml.ts";
 
 export type Dep = { name: string; version: string; dev: boolean };
 export type Stack = {
@@ -25,6 +26,46 @@ const depsFrom = (o: unknown, dev: boolean): Dep[] =>
   o && typeof o === "object"
     ? Object.entries(o as Record<string, string>).map(([name, version]) => ({ name, version: String(version), dev }))
     : [];
+
+export type PythonProject = {
+  /** "project" for PEP 621, "tool.poetry" for Poetry, "" when neither. */
+  table: "project" | "tool.poetry" | "";
+  name?: string; description?: string; requiresPython?: string;
+  deps: Dep[]; scripts: Record<string, string>;
+};
+
+/** What a pyproject.toml declares, from [project] (PEP 621) or else
+ *  [tool.poetry]. A file that does not parse declares nothing. */
+export function pythonProject(text: string): PythonProject {
+  let doc: TomlTable;
+  try { doc = parseToml(text); } catch { return { table: "", deps: [], scripts: {} }; }
+  const table = tableOf(doc, "project") ? "project" : tableOf(doc, "tool", "poetry") ? "tool.poetry" : "";
+  const path = table ? table.split(".") : [];
+  const strings = (t: TomlTable | undefined) => Object.fromEntries(Object.entries(t ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const deps: Dep[] = [];
+  if (table === "project") {
+    const list = tableOf(doc, "project")!.dependencies;
+    for (const spec of Array.isArray(list) ? list : []) {
+      if (typeof spec !== "string") continue;
+      const m = /^\s*([A-Za-z0-9_.-]+)(.*)$/.exec(spec);
+      if (m) deps.push({ name: m[1]!, version: m[2]!.trim() || "*", dev: false });
+    }
+  } else if (table === "tool.poetry") {
+    for (const [name, v] of Object.entries(tableOf(doc, "tool", "poetry", "dependencies") ?? {})) {
+      if (name === "python") continue;
+      const version = typeof v === "string" ? v : typeof v === "object" && !Array.isArray(v) && typeof v.version === "string" ? v.version : "*";
+      deps.push({ name, version, dev: false });
+    }
+  }
+  return {
+    table,
+    name: table ? stringOf(doc, ...path, "name") : undefined,
+    description: table ? stringOf(doc, ...path, "description") : undefined,
+    requiresPython: stringOf(doc, "project", "requires-python") ?? stringOf(doc, "tool", "poetry", "dependencies", "python"),
+    deps,
+    scripts: table ? strings(tableOf(doc, ...path, "scripts")) : {},
+  };
+}
 
 export async function detect(root: string): Promise<Stack[]> {
   const out: Stack[] = [];
@@ -68,12 +109,8 @@ export async function detect(root: string): Promise<Stack[]> {
 
   const pyproject = await readText(join(root, "pyproject.toml"));
   if (pyproject) {
-    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(pyproject)?.[1];
-    const py = /requires-python\s*=\s*"([^"]+)"/.exec(pyproject)?.[1];
-    const deps: Dep[] = [];
-    const block = /dependencies\s*=\s*\[([\s\S]*?)\]/.exec(pyproject)?.[1] ?? "";
-    for (const m of block.matchAll(/"([A-Za-z0-9_.-]+)([^"]*)"/g)) deps.push({ name: m[1] ?? "", version: (m[2] ?? "").trim() || "*", dev: false });
-    out.push({ ecosystem: "python", manifest: "pyproject.toml", name, runtimeVersion: py, deps, scripts: {} });
+    const py = pythonProject(pyproject);
+    out.push({ ecosystem: "python", manifest: "pyproject.toml", name: py.name, runtimeVersion: py.requiresPython, deps: py.deps, scripts: py.scripts });
   } else {
     const reqs = await readText(join(root, "requirements.txt"));
     if (reqs) {

@@ -1,4 +1,5 @@
-import { basename, dirname, extname, relative, sep } from "node:path";
+import { basename, dirname, extname, posix, relative, sep } from "node:path";
+import { pythonProject } from "./manifests.ts";
 
 export type SourceFact = { value: string; source: string; inferred?: boolean };
 export type Model = { name: string; fields: string[]; relations: string[] };
@@ -7,6 +8,8 @@ export type Migration = { tool: string; count: number; latest: string; source: s
 export type PackageSummary = { path: string; name: string; scripts: string[]; dependencies: string[] };
 export type Details = {
   project: { name: SourceFact; description?: SourceFact; purpose?: SourceFact };
+  /** Entry points a manifest declares, such as console scripts. */
+  entrypoints: SourceFact[];
   structure: SourceFact[];
   routes: SourceFact[];
   models: Model[];
@@ -49,6 +52,59 @@ const role = (name: string) => {
   return "repository area";
 };
 
+/** Local names bound to a module: default and named ES imports, and
+ *  CommonJS `require` with or without destructuring. */
+function moduleBindings(code: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of code.matchAll(/import\s+(\w+)\s*(?:,\s*\{[^}]*\})?\s+from\s+["']([^"']+)["']/g)) out.set(m[1]!, m[2]!);
+  for (const m of code.matchAll(/import\s+(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\s+["']([^"']+)["']/g)) {
+    for (const part of m[1]!.split(",")) { const name = part.trim().split(/\s+as\s+/).at(-1)!.trim(); if (name) out.set(name, m[2]!); }
+  }
+  for (const m of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) out.set(m[1]!, m[2]!);
+  for (const m of code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) {
+    for (const part of m[1]!.split(",")) { const name = part.trim().split(":").at(-1)!.trim(); if (name) out.set(name, m[2]!); }
+  }
+  return out;
+}
+
+/** A relative import as a repository path without extension, or null for
+ *  a package import. Paths that would leave the repository are dropped. */
+function resolveSpecifier(fromRel: string, spec: string): string | null {
+  if (!spec.startsWith(".")) return null;
+  const joined = posix.normalize(posix.join(posix.dirname(fromRel), spec));
+  return joined.startsWith("../") || joined === ".." ? null : joined;
+}
+
+const withoutExt = (rel: string) => rel.replace(/\.[^./]+$/, "");
+
+/** Give the routes of a mounted router their full path. A router file's
+ *  own paths are relative to its mount, so once a mount for it is known
+ *  those bare paths are dropped; a router mounted under another mounted
+ *  router gets both prefixes. Each method and full path appears once. */
+function mountRoutes(routes: SourceFact[], mounts: RouteMount[], rels: string[]): SourceFact[] {
+  const fileOf = (target: string) => {
+    const base = withoutExt(target);
+    return rels.find((r) => withoutExt(r) === base) ?? rels.find((r) => withoutExt(r) === `${base}/index`) ?? null;
+  };
+  const resolved = mounts.map((m) => ({ ...m, file: fileOf(m.target) })).filter((m): m is RouteMount & { file: string } => m.file !== null);
+  const join = (prefix: string, path: string) => `/${[prefix, path].map((x) => x.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/")}`;
+  const prefixes = (file: string, depth = 0): string[] => {
+    const into = resolved.filter((m) => m.file === file);
+    if (!into.length || depth > 5) return [""];
+    return into.flatMap((m) => prefixes(m.source, depth + 1).map((p) => join(p, m.prefix)));
+  };
+  const out: SourceFact[] = [];
+  const seen = new Set<string>();
+  const push = (fact: SourceFact) => { if (!seen.has(fact.value)) { seen.add(fact.value); out.push(fact); } };
+  for (const route of routes) {
+    const into = resolved.filter((m) => m.file === route.source);
+    if (!into.length) { push(route); continue; }
+    const [method, path = "/"] = route.value.split(/\s+/, 2);
+    for (const m of into) for (const p of prefixes(m.source)) push({ value: `${method} ${join(join(p, m.prefix), path)}`, source: `${m.source} mounts ${route.source}`, inferred: route.inferred });
+  }
+  return out;
+}
+
 export async function scanDetails(root: string, files: string[]): Promise<Details> {
   const rels = files.map((f) => relative(root, f).split(sep).join("/"));
   const pkgPath = files.find((f) => relative(root, f) === "package.json");
@@ -56,11 +112,18 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   if (pkgPath) try { pkg = await Bun.file(pkgPath).json() as Record<string, unknown>; } catch { /* invalid manifest */ }
   const readme = files.find((f) => /^readme\.md$/i.test(relative(root, f)));
   const readmeText = readme ? await text(readme) : "";
-  const manifestName = typeof pkg.name === "string" ? pkg.name : "";
-  const manifestDescription = typeof pkg.description === "string" ? pkg.description : "";
+  const pyPath = files.find((f) => relative(root, f) === "pyproject.toml");
+  const py = pyPath ? pythonProject(await text(pyPath)) : null;
+  const pySource = py?.table ? `pyproject.toml:${py.table}` : "";
+  const npmName = typeof pkg.name === "string" ? pkg.name : "";
+  const npmDescription = typeof pkg.description === "string" ? pkg.description : "";
+  const [manifestName, nameSource] = npmName ? [npmName, "package.json:name"] : py?.name ? [py.name, `${pySource}.name`] : ["", ""];
+  const [manifestDescription, descriptionSource] = npmDescription ? [npmDescription, "package.json:description"] : py?.description ? [py.description, `${pySource}.description`] : ["", ""];
+  const entrypoints: SourceFact[] = [];
+  for (const [name, target] of Object.entries(py?.scripts ?? {})) add(entrypoints, `${name} -> ${target}`, `${pySource}.scripts`);
   const project = {
-    name: { value: manifestName || basename(root), source: manifestName ? "package.json:name" : "repository directory (inferred)", inferred: !manifestName },
-    description: manifestDescription ? { value: manifestDescription, source: "package.json:description" } : undefined,
+    name: { value: manifestName || basename(root), source: manifestName ? nameSource : "repository directory (inferred)", inferred: !manifestName },
+    description: manifestDescription ? { value: manifestDescription, source: descriptionSource } : undefined,
     purpose: paragraph(readmeText) ? { value: paragraph(readmeText), source: relative(root, readme!) } : undefined,
   };
 
@@ -110,13 +173,18 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     if (!/\.(?:[cm]?[jt]sx?|py|java|rb|sql|prisma)$/i.test(rel)) continue;
     const code = await text(file); if (code.length > 600_000) continue;
     const springPrefix = /@RequestMapping\s*\(\s*(?:value\s*=\s*)?["']([^"']+)["']/.exec(code)?.[1] ?? "";
-    const imports = new Map<string, string>();
-    for (const m of code.matchAll(/import\s+(\w+)\s+from\s+["']([^"']+)["']/g)) imports.set(m[1]!, m[2]!);
-    for (const m of code.matchAll(/(?:app|server)\.use\(\s*["']([^"']+)["']\s*,\s*(\w+)/g)) {
-      const target = imports.get(m[2]!); if (target) routeMounts.push({ prefix: m[1]!, source: rel, target });
+    const imports = moduleBindings(code);
+    const local = (spec: string) => resolveSpecifier(rel, spec);
+    for (const m of code.matchAll(/\b\w+\.use\(\s*["'`]([^"'`]+)["'`]\s*,([^;\n]*)/g)) {
+      // Middleware may sit between the prefix and the router, so every
+      // argument that names a local module counts.
+      const args = m[2]!;
+      const specs = [...args.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map((x) => x[1]!);
+      for (const id of args.replace(/\brequire\([^)]*\)/g, "").matchAll(/\b([A-Za-z_$][\w$]*)\b/g)) { const spec = imports.get(id[1]!); if (spec) specs.push(spec); }
+      for (const spec of specs) { const target = local(spec); if (target) routeMounts.push({ prefix: m[1]!, source: rel, target }); }
     }
     for (const m of code.matchAll(/(?:app|server)\.register\(\s*(\w+)\s*,\s*\{[\s\S]{0,300}?prefix\s*:\s*["']([^"']+)["']/g)) {
-      const target = imports.get(m[1]!); if (target) routeMounts.push({ prefix: m[2]!, source: rel, target });
+      const spec = imports.get(m[1]!); const target = spec && local(spec); if (target) routeMounts.push({ prefix: m[2]!, source: rel, target });
     }
     for (const m of code.matchAll(/include_router\(\s*([\w.]+)[\s\S]{0,200}?prefix\s*=\s*["']([^"']+)["']/g)) {
       const module = m[1]!.split(".")[0]!;
@@ -164,14 +232,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
   }
   const migrations = [...migrationFiles].map(([tool, xs]) => ({ tool, count: xs.length, latest: xs.sort().at(-1)!, source: xs[0]! }));
-  for (const mount of routeMounts) {
-    const target = mount.target.replace(/^\.\//, "").replace(/\.[^.]+$/, "");
-    for (const route of [...routes]) if (route.source.replace(/\.[^.]+$/, "").endsWith(target)) {
-      const [method, path = "/"] = route.value.split(/\s+/, 2);
-      add(routes, `${method} ${`${mount.prefix}/${path.replace(/^\//, "")}`.replace(/\/$/, "")}`, `${mount.source} mounts ${route.source}`);
-    }
-  }
-  return { project, structure, routes: routes.slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages, routeMounts };
+  return { project, entrypoints, structure, routes: mountRoutes(routes, routeMounts, rels).slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages, routeMounts };
 }
 
 export function erDiagram(models: Model[]): string {

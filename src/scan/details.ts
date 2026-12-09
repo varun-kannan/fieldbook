@@ -2,6 +2,8 @@ import { basename, dirname, extname, relative, sep } from "node:path";
 
 export type SourceFact = { value: string; source: string; inferred?: boolean };
 export type Model = { name: string; fields: string[]; relations: string[] };
+export type Migration = { tool: string; count: number; latest: string; source: string };
+export type PackageSummary = { path: string; name: string; scripts: string[]; dependencies: string[] };
 export type Details = {
   project: { name: SourceFact; description?: SourceFact; purpose?: SourceFact };
   structure: SourceFact[];
@@ -15,6 +17,10 @@ export type Details = {
   infra: SourceFact[];
   security: SourceFact[];
   todos: Record<string, number>;
+  migrations: Migration[];
+  schemas: SourceFact[];
+  featureFlags: SourceFact[];
+  packages: PackageSummary[];
 };
 
 const text = async (path: string) => {
@@ -64,6 +70,9 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   const env: SourceFact[] = [], testing: SourceFact[] = [], ci: SourceFact[] = [], infra: SourceFact[] = [], security: SourceFact[] = [];
   const todos: Record<string, number> = {};
   const models: Model[] = [];
+  const schemas: SourceFact[] = [], featureFlags: SourceFact[] = [];
+  const migrationFiles = new Map<string, string[]>();
+  const packages: PackageSummary[] = [];
   const deps = { ...(pkg.dependencies as Record<string, string> ?? {}), ...(pkg.devDependencies as Record<string, string> ?? {}) };
   for (const [lock, manager] of [["bun.lock", "Bun"], ["bun.lockb", "Bun"], ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "Yarn"], ["package-lock.json", "npm"], ["uv.lock", "uv"], ["poetry.lock", "Poetry"]] as const) {
     if (rels.includes(lock)) add(infra, `Package manager: ${manager}`, lock);
@@ -84,15 +93,27 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
       for (const m of (await text(file)).matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)) add(env, m[1]!, rel);
       continue;
     }
-    if (!/\.(?:[cm]?[jt]sx?|py|java|sql|prisma)$/i.test(rel)) continue;
+    if (/^(?:openapi|swagger).*\.ya?ml$/i.test(basename(rel)) || /\.(?:graphql|gql)$/i.test(rel)) add(schemas, rel, rel);
+    if (/(^|\/)(?:prisma\/migrations|alembic\/versions|migrations)\/.+\.(?:sql|py|js|ts)$/i.test(rel)) {
+      const tool = /prisma/i.test(rel) ? "Prisma" : /alembic/i.test(rel) ? "Alembic" : /knex/i.test(rel) || "knex" in deps ? "Knex" : "migrations";
+      const found = migrationFiles.get(tool) ?? [];
+      found.push(rel);
+      migrationFiles.set(tool, found);
+    }
+    if (basename(rel) === "package.json" && rel !== "package.json") {
+      try { const p = await Bun.file(file).json() as Record<string, unknown>; packages.push({ path: dirname(rel), name: String(p.name ?? dirname(rel)), scripts: Object.keys((p.scripts ?? {}) as object), dependencies: Object.keys((p.dependencies ?? {}) as object).slice(0, 12) }); } catch { /* invalid workspace manifest */ }
+    }
+    if (/(?:docker-)?compose\.ya?ml$/i.test(rel)) for (const m of (await text(file)).matchAll(/^\s{2}([A-Za-z0-9_.-]+):\s*$/gm)) add(services, `Compose service: ${m[1]}`, rel);
+    if (!/\.(?:[cm]?[jt]sx?|py|java|rb|sql|prisma)$/i.test(rel)) continue;
     const code = await text(file); if (code.length > 600_000) continue;
-    if (/(?:docker-)?compose\.ya?ml$/i.test(rel)) for (const m of code.matchAll(/^\s{2}([A-Za-z0-9_.-]+):\s*$/gm)) add(services, `Compose service: ${m[1]}`, rel);
     const area = dirname(rel) === "." ? "(root)" : dirname(rel).split("/").slice(0, 2).join("/");
     const count = (code.match(/\b(?:TODO|FIXME)\b/g) ?? []).length; if (count) todos[area] = (todos[area] ?? 0) + count;
     for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^"'`]+)["'`]/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"']+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"']*)["']/g)) add(routes, `${m[1]!.toUpperCase().replace("MAPPING", "")} ${m[2] || "/"}`, rel);
     if (/\b(queue|worker|cron|schedule|job)\b/i.test(code)) add(jobs, rel, `${rel} keyword match`, true);
+    if (/(?:\bBullMQ\b|\bnew Queue\b|\bCelery\(|\bshared_task\b|\bsidekiq\b|\bcron\.|\bschedule\.)/i.test(code)) add(jobs, rel, rel);
+    if (/\b(?:feature[_-]?flags?|LaunchDarkly|Unleash|isEnabled|variation)\b/i.test(code)) add(featureFlags, rel, `${rel} feature flag signature`, true);
     if (/\b(crypto|subprocess|child_process|execFile|spawn|SELECT\s|INSERT\s|UPDATE\s|DELETE\s+FROM)\b/i.test(code)) add(security, `Review ${rel}: touches crypto, subprocess, or raw SQL`, `${rel} keyword match`);
     if (/test|spec|__tests__/.test(rel)) add(testing, rel, rel);
     if (extname(rel) === ".prisma") {
@@ -108,12 +129,20 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     if (extname(rel) === ".sql") for (const m of code.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?([A-Za-z_]\w*)/gi)) {
       if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields: [], relations: [] });
     }
+    if (extname(rel) === ".py") for (const m of code.matchAll(/class\s+(\w+)\s*\((?:[^)]*\b(?:Base|models\.Model)[^)]*)\)\s*:/g)) {
+      const fields = [...code.slice(m.index, m.index + 3000).matchAll(/^\s+(\w+)\s*=\s*(?:Column\(|models\.\w+Field\()/gm)].map((x) => x[1]!).slice(0, 12);
+      if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields, relations: [] });
+    }
+    if (/\.(?:ts|js)$/i.test(rel)) for (const m of code.matchAll(/(?:@Entity\([^)]*\)\s*export\s+class|sequelize\.define\(|pgTable\()\s*["']?(\w+)/g)) {
+      if (!models.some((x) => x.name === m[1])) models.push({ name: m[1]!, fields: [], relations: [] });
+    }
   }
-  return { project, structure, routes: routes.slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos };
+  const migrations = [...migrationFiles].map(([tool, xs]) => ({ tool, count: xs.length, latest: xs.sort().at(-1)!, source: xs[0]! }));
+  return { project, structure, routes: routes.slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages };
 }
 
 export function erDiagram(models: Model[]): string {
-  if (!models.length) return "erDiagram\n  %% No Prisma models detected.\n";
+  if (!models.length) return "erDiagram\n  %% No data models detected.\n";
   const lines = ["erDiagram"];
   for (const model of models.slice(0, 12)) {
     lines.push(`  ${model.name} {`);

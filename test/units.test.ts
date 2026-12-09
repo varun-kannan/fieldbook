@@ -8,12 +8,50 @@ import { styleOf } from "../src/git/mine.ts";
 import { safeCommitText, taskFromMessage } from "../src/hooks/run.ts";
 import { search, type Index } from "../src/indexer.ts";
 import { scanDetails, erDiagram } from "../src/scan/details.ts";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layoutFor } from "../src/paths.ts";
 import { apply as applyPrune } from "../src/commands/prune.ts";
 import * as entries from "../src/logs/entry.ts";
+import * as digests from "../src/logs/digest.ts";
+import { withLock } from "../src/util/fs.ts";
+
+describe("write lock", () => {
+  test("does not retry work that throws EEXIST", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-lock-error-"));
+    let calls = 0;
+    const error = Object.assign(new Error("work failed"), { code: "EEXIST" });
+    try {
+      await expect(withLock(root, async () => {
+        calls++;
+        throw error;
+      })).rejects.toBe(error);
+      expect(calls).toBe(1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("stale lock waiters never run work concurrently", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-lock-race-"));
+    try {
+      const lock = join(root, ".write.lock");
+      await Bun.write(lock, "stale");
+      const stale = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      await utimes(lock, stale, stale);
+
+      let active = 0;
+      let peak = 0;
+      const work = async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await Bun.sleep(40);
+        active--;
+      };
+      await Promise.all([withLock(root, work), withLock(root, work)]);
+      expect(peak).toBe(1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
 
 describe("frontmatter", () => {
   test("round-trips through parse and serialize", () => {
@@ -30,6 +68,12 @@ describe("frontmatter", () => {
     expect(out).toContain('title: "feat(cache): redis"');
     expect(out).toContain('other: "true"');
     expect(out).toContain('n: "12"');
+  });
+
+  test("round-trips YAML-shaped strings without changing their type", () => {
+    const values = ["89646e6", "1e3", "2026-12-09", "123", "01", "true", "release:next"];
+    const { front } = fm.parse(fm.compose({ values }, "body"));
+    expect(front.values).toEqual(values);
   });
 
   test("a body with no frontmatter is left intact", () => {
@@ -103,6 +147,22 @@ describe("redaction", () => {
     expect(redact(prose).text).toBe(prose);
   });
 
+  test("redacts GitLab, Azure, Docker, and npmrc credentials", () => {
+    const input = [
+      `glpat-${"A".repeat(24)}`,
+      `azure_pat_${"b".repeat(24)}`,
+      `{"auth":"${"YWJjZGVm".repeat(4)}"}`,
+      `//registry.npmjs.org/:_authToken=${"c".repeat(24)}`,
+      `client_secret=${"d4E/".repeat(8)}`,
+    ].join("\n");
+    const result = redact(input);
+    expect(result.text).not.toContain("glpat-");
+    expect(result.text).not.toContain("azure_pat_");
+    expect(result.text).not.toContain("YWJjZGVm");
+    expect(result.text).not.toContain("c".repeat(24));
+    expect(result.text).not.toContain("d4E/");
+  });
+
   test("entropy only ever warns, and ignores git shas", () => {
     expect(entropy("aaaaaaaa")).toBe(0);
     expect(entropy("a1B2c3D4e5F6")).toBeGreaterThan(3);
@@ -128,6 +188,43 @@ describe("repository details", () => {
       expect(d.models.map((x) => x.name)).toEqual(["User", "Post"]);
       expect(erDiagram(d.models)).toContain("User }o--|| Post");
       expect(JSON.stringify(d)).not.toContain("never-copy-this");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  test("detects ORM models, migrations, schemas, flags, and workspace packages", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-deep-"));
+    try {
+      const fixtures: Record<string, string> = {
+        "models.py": "class User(Base):\n    id = Column(Integer)\n",
+        "alembic/versions/002_users.py": "revision = '002'\n",
+        "schema.graphql": "type Query { user: User }\n",
+        "flags.ts": "const enabled = featureFlags.isEnabled('new-ui')\n",
+        "worker.py": "from celery import Celery\napp = Celery('work')\n",
+        "compose.yaml": "services:\n  db:\n    image: postgres:16\n",
+        "apps/web/package.json": JSON.stringify({ name: "@demo/web", scripts: { build: "vite build" }, dependencies: { "@demo/shared": "workspace:*" } }),
+      };
+      for (const [name, content] of Object.entries(fixtures)) { await mkdir(join(root, name, ".."), { recursive: true }); await Bun.write(join(root, name), content); }
+      const details = await scanDetails(root, Object.keys(fixtures).map((x) => join(root, x)));
+      expect(details.models.map((x) => x.name)).toContain("User");
+      expect(details.migrations[0]?.tool).toBe("Alembic");
+      expect(details.schemas[0]?.value).toBe("schema.graphql");
+      expect(details.featureFlags).toHaveLength(1);
+      expect(details.jobs.some((x) => x.value === "worker.py")).toBe(true);
+      expect(details.services.some((x) => x.value === "Compose service: db")).toBe(true);
+      expect(details.packages[0]?.name).toBe("@demo/web");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("concurrent promotion", () => {
+  test("allocates distinct ADR numbers", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fieldbook-adr-"));
+    try {
+      const layout = layoutFor(root); await mkdir(layout.bank, { recursive: true });
+      await Bun.write(join(layout.bank, "04-decisions.md"), "# Decisions\n");
+      const make = (id: string) => ({ ...entries.blank(id), path: "", title: id, body: "## Why\n\nReason.\n" });
+      const results = await Promise.all([digests.promote(layout, make("t-one234") as never), digests.promote(layout, make("t-two234") as never)]);
+      expect(results.map((x) => x.adr).sort()).toEqual(["ADR-001", "ADR-002"]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

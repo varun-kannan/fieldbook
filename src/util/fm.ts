@@ -25,10 +25,9 @@ function scalar(v: unknown): string {
   if (v === null || v === undefined) return "";
   if (typeof v === "boolean" || typeof v === "number") return String(v);
   const s = String(v);
-  if (s === "") return '""';
-  // Quote anything YAML would otherwise reinterpret.
-  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(s) || /: |#| $|^ /.test(s) || /^(true|false|null|yes|no|on|off|~)$/i.test(s) || /^-?\d+(\.\d+)?$/.test(s)) {
-    return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const implicit = /^(?:[-+]?\d[\d_]*(?:\.\d[\d_]*)?(?:e[-+]?\d+)?|\.inf|\.nan|\d{4}-\d{2}-\d{2}(?:[Tt ].*)?|true|false|null|yes|no|on|off|~)$/i;
+  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(s) || /: |#| $|^ |\r|\n/.test(s) || implicit.test(s)) {
+    return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
   }
   return s;
 }

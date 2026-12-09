@@ -16,10 +16,10 @@ export async function pending(argv: string[]): Promise<number> {
 
   if (!live.length) { ok("Nothing pending. Every entry has its reasoning."); return 0; }
 
-  heading(`${live.length} ${live.length === 1 ? "entry needs" : "entries need"} a narrative`);
+  heading(`${live.length} ${live.length === 1 ? "item needs" : "items need"} a narrative`);
   table(live.map((i) => [i.id, `${i.file}  ${c.gray((i.subject || "(untitled)").slice(0, 60))}`]));
   say("");
-  say(`${c.cyan("›")} For each file: fill in ${c.bold("## Why")} and ${c.bold("## Decisions")}.`);
+  say(`${c.cyan("›")} Fill task ${c.bold("## Why")} / ${c.bold("## Decisions")} sections and each listed bank prompt.`);
   say(c.gray("  Leave `origin: inferred` as it is. It tells a later reader that the"));
   say(c.gray("  reasoning was reconstructed rather than witnessed, which matters."));
   return 0;

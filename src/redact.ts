@@ -14,6 +14,8 @@ export const PATTERNS: Pattern[] = [
   { name: "aws-key", re: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   { name: "aws-secret", re: /\baws_secret_access_key\s*[=:]\s*['"]?([A-Za-z0-9/+=]{40})['"]?/gi },
   { name: "github-token", re: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{22,}\b/g },
+  { name: "gitlab-token", re: /\bglpat-[A-Za-z0-9_-]{20,}\b/g },
+  { name: "azure-token", re: /\b(?:azd|ado|azure)[_-]pat[_-][A-Za-z0-9_-]{20,}\b/gi },
   { name: "slack-token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
   { name: "openai-key", re: /\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{20,}\b/g },
   { name: "google-key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
@@ -23,6 +25,9 @@ export const PATTERNS: Pattern[] = [
   { name: "connection-string", re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|rediss):\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "basic-auth-url", re: /\bhttps?:\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "npm-token", re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { name: "npmrc-token", re: /((?:\/\/[^\s=]+\/)?\:_authToken\s*=\s*)[^\s#]{8,}/gi },
+  { name: "docker-auth", re: /(\"auth\"\s*:\s*\")[A-Za-z0-9+/=]{12,}(\")/gi },
+  { name: "generic-secret", re: /\b(api[_-]?key|client[_-]?secret|access[_-]?token|password)\b\s*[=:]\s*["']?([A-Za-z0-9_+\/-]{20,}={0,2})["']?/gi },
   { name: "bearer-token", re: /\bBearer\s+[A-Za-z0-9._~+\/-]{16,}={0,2}\b/gi },
   { name: "authorization", re: /\b(Authorization)\s*[=:]\s*['"]?([^\s'"#,}]{12,})['"]?/gi },
   { name: "pem-certificate-key", re: /-----BEGIN ENCRYPTED PRIVATE KEY-----[\s\S]*?-----END ENCRYPTED PRIVATE KEY-----/g },
@@ -39,10 +44,13 @@ export function redact(input: string, opts: { entropyWarning?: boolean } = {}): 
     text = text.replace(re, (match, ...groups) => {
       hits.push(name);
       // For keyed assignments keep the key so the entry still reads.
-      if (name === "env-assignment" || name === "authorization") {
+      if (name === "env-assignment" || name === "authorization" || name === "generic-secret") {
         const key = groups[0] as string;
-        return `${key}=[REDACTED:${name === "env-assignment" ? "env" : "authorization"}]`;
+        const label = name === "env-assignment" ? "env" : name;
+        return `${key}=[REDACTED:${label}]`;
       }
+      if (name === "npmrc-token") return `${groups[0]}[REDACTED:npmrc-token]`;
+      if (name === "docker-auth") return `${groups[0]}[REDACTED:docker-auth]${groups[1]}`;
       if (name === "aws-secret") return `aws_secret_access_key=[REDACTED:aws-secret]`;
       return `[REDACTED:${name}]`;
     });

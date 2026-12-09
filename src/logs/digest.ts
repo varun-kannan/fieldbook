@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import type { Layout } from "../paths.ts";
 import type { Entry } from "./entry.ts";
 import * as blocks from "../util/blocks.ts";
+import { atomicWrite, withLock } from "../util/fs.ts";
 
 export function digestLine(e: Entry): string {
   const sha = e.commits[0] ? `\`${e.commits[0]}\` ` : "";
@@ -37,7 +38,7 @@ export async function appendDigest(layout: Layout, month: string, lines: string[
   const m = blocks.markers(`digest:${month}`, "html");
   const current = blocks.read(existing, m) ?? "";
   const merged = [...current.split("\n").filter((l) => l.trim()), ...lines];
-  await Bun.write(path, blocks.upsert(existing, m, merged.join("\n")));
+  await atomicWrite(path, blocks.upsert(existing, m, merged.join("\n")));
   return path;
 }
 
@@ -46,7 +47,11 @@ export async function appendDigest(layout: Layout, month: string, lines: string[
  *  This is the failure the whole tool exists to prevent: a decision made
  *  in March, logged, expired in April, and rediscovered the hard way in
  *  September by someone who saw the result and thought it was overkill. */
-export async function promote(layout: Layout, e: Entry): Promise<{ adr: string; path: string }> {
+export async function promote(layout: Layout, e: Entry, opts: { locked?: boolean } = {}): Promise<{ adr: string; path: string }> {
+  return opts.locked ? promoteLocked(layout, e) : withLock(layout.store, () => promoteLocked(layout, e));
+}
+
+async function promoteLocked(layout: Layout, e: Entry): Promise<{ adr: string; path: string }> {
   const path = join(layout.bank, "04-decisions.md");
   if (e.promoted_to) return { adr: e.promoted_to, path };
   const f = Bun.file(path);
@@ -71,7 +76,7 @@ export async function promote(layout: Layout, e: Entry): Promise<{ adr: string; 
   const record = parts.join("\n\n");
 
   const next_ = `${existing.replace(/\s*$/, "")}\n\n${record}\n`;
-  await Bun.write(path, next_);
+  await atomicWrite(path, next_);
   return { adr, path };
 }
 

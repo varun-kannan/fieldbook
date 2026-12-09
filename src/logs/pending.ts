@@ -20,8 +20,10 @@ export type PendingItem = {
   origin: entryMod.Origin;
 };
 
-export async function read(layout: Layout): Promise<PendingItem[]> {
-  const out: PendingItem[] = [];
+export type BankPendingItem = { id: string; file: string; reason: "bank-narrative"; branch: string; subject: string; commits: string[]; origin: entryMod.Origin };
+
+export async function read(layout: Layout): Promise<(PendingItem | BankPendingItem)[]> {
+  const out: (PendingItem | BankPendingItem)[] = [];
   for (const e of await entryMod.listHot(layout)) {
     if (isEnriched(e.body)) continue;
     out.push({
@@ -33,6 +35,14 @@ export async function read(layout: Layout): Promise<PendingItem[]> {
       commits: e.commits,
       origin: e.origin,
     });
+  }
+  const bankFiles = await Array.fromAsync(new Bun.Glob("**/*.md").scan({ cwd: layout.bank })).catch(() => [] as string[]);
+  for (const name of bankFiles.sort()) {
+    const path = `${layout.bank}/${name}`;
+    const file = Bun.file(path);
+    if (!(await file.exists())) continue;
+    const count = (await file.text()).split("<!-- TODO:enrich -->").length - 1;
+    if (count) out.push({ id: `bank:${name}`, file: `.fieldbook/bank/${name}`, reason: "bank-narrative", branch: "", subject: `${count} narrative section${count === 1 ? "" : "s"}`, commits: [], origin: "inferred" });
   }
   return out;
 }

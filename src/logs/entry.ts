@@ -12,6 +12,8 @@ import { join } from "node:path";
 import { readdir, mkdir } from "node:fs/promises";
 import type { Layout } from "../paths.ts";
 import * as fm from "../util/fm.ts";
+import { atomicWrite } from "../util/fs.ts";
+import { git, commitExists } from "../util/sh.ts";
 
 export type Origin = "witnessed" | "inferred";
 
@@ -97,7 +99,7 @@ export function serializeEntry(e: Omit<Entry, "path">): string {
 
 export async function write(e: Entry): Promise<void> {
   await mkdir(join(e.path, ".."), { recursive: true });
-  await Bun.write(e.path, serializeEntry(e));
+  await atomicWrite(e.path, serializeEntry(e));
 }
 
 export async function read(path: string): Promise<Entry | null> {
@@ -158,6 +160,26 @@ export async function closeOthers(layout: Layout, branch: string, keepId: string
     n += 1;
   }
   return n;
+}
+
+export async function repairCorruptedShas(layout: Layout): Promise<number> {
+  const candidates = (await git("-C", layout.root, "rev-list", "--all", "--abbrev=7", "--abbrev-commit")).split("\n").filter(Boolean);
+  const yaml = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML;
+  const mapped = new Map(candidates.map((sha) => [String(yaml.parse(sha)), sha]));
+  let repaired = 0;
+  for (const entry of await listHot(layout)) {
+    let changed = false;
+    entry.commits = await Promise.all(entry.commits.map(async (value) => {
+      if (/^[0-9a-f]{4,40}$/i.test(value) && await commitExists(value)) return value;
+      const candidate = /^\d{8,}$/.test(value) ? mapped.get(value) : undefined;
+      if (!candidate || !(await commitExists(candidate))) return value;
+      changed = true;
+      repaired += 1;
+      return candidate;
+    }));
+    if (changed) await write(entry);
+  }
+  return repaired;
 }
 
 export const TEMPLATE = `## What changed

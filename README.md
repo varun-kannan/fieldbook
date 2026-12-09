@@ -103,6 +103,10 @@ your-repo/
     │   ├── 08-system-patterns.md
     │   ├── 09-active-context.md
     │   ├── 10-security.md
+    │   ├── 11-product-context.md  12-progress.md  13-errors.md
+    │   ├── features/              one file per detected route area
+    │   ├── request-flow.mmd       capped route-to-module flows
+    │   └── packages.mmd           monorepo package dependencies, when useful
     │   └── memory-index.md    summaries and token estimates
     └── logs/
         ├── hot/               ← full entries, last 30 days
@@ -119,7 +123,7 @@ your-repo/
 | `sync` | Rescan, refresh generated blocks, reinject rules |
 | `log --new` | Start a task entry. `--close` finishes it |
 | `search <q>` | Query the bank and the logs, ranked. `--json` |
-| `pending` | Entries still missing a narrative |
+| `pending` | Task entries and bank sections still missing narrative |
 | `prune` | Retire expiring entries. `--dry-run`, `--auto` |
 | `promote <id>` | Lift one decision into the bank now |
 | `doctor` | Find drift and offer repairs. `--fix` |
@@ -160,10 +164,13 @@ Exact, from static analysis and git, with a source beside each detailed fact:
 - Stack and versions, parsed from manifests
 - Module map and import graph
 - Project identity and README purpose
-- Entry points, environment variable names, scripts, routes and Prisma models
+- Entry points, environment variable names, scripts and HTTP routes
+- Prisma, SQLAlchemy, Django, TypeORM, Sequelize and Drizzle models
+- Prisma, Alembic and conventional migration histories; GraphQL and OpenAPI contracts
+- Queue and cron workers, feature flags, and workspace package summaries
 - Test tooling, CI, containers and common infrastructure files
 - TODO/FIXME counts, current branch, recent task logs and git activity
-- Capped Mermaid module and Prisma ER diagrams
+- Capped Mermaid module, request-flow, package and entity diagrams
 - Conventions, read out of eslint, prettier, ruff, editorconfig, tsconfig
 - Churn, ownership and commit-message conventions
 - Every mechanical field on a task entry
@@ -180,10 +187,20 @@ Known patterns are replaced with `[REDACTED:aws-key]`, so the fact of the
 change survives and the value does not. `doctor` re-scans existing logs,
 so a pattern added later still catches an old entry.
 
-High-entropy strings are **reported, not rewritten**. Entropy scoring
-over any long string flags every git SHA, every base64 asset and every
-URL in ordinary prose. A redactor that mangles prose is a redactor people
-switch off, and then nothing is redacted at all.
+Known GitHub, GitLab, Azure, npm, Docker, cloud, authorization and connection
+credential formats are rewritten. Uncontextualized high-entropy strings are
+**reported, not rewritten** because hashes, assets and URLs otherwise create
+too many false positives.
+
+## Crash and concurrency safety
+
+Bank and log files are written to a sibling temporary file and atomically
+renamed into place. Repository-scoped locking protects shared read-modify-write
+operations such as ADR numbering, digest appends, sync and post-commit entry
+updates. Frontmatter serializes every string as an explicit YAML string, so
+commit ids such as `89646e6`, dates, versions and numeric branch names cannot
+be reinterpreted as numbers or timestamps. `sync` repairs the old short-SHA
+failure only when the corrupted value maps to a real commit in that repository.
 
 ## Loading budget
 
@@ -192,13 +209,25 @@ generated `memory-index.md` reports its current token estimate and lists every
 other bank file with a summary and estimate, so agents can load details only
 when needed.
 
+## Narrative workflow
+
+`init` creates explicit `TODO:enrich` prompts for product users and problems,
+key flows, architecture intent, active work, next steps, and known failures.
+Scanned evidence sits in managed blocks beside those prompts. Agents replace
+the prompts with code-backed prose, marking reconstructed claims `inferred`.
+`pending` lists unfinished task entries and bank pages; `doctor` reports the
+same queue. The injected rules require an agent to update active work at task
+end, record rejected alternatives when a decision is made, and append reusable
+failure lessons to `13-errors.md`. A durable task entry remains protected from
+automatic pruning until it is reviewed or promoted.
+
 ## Not in v1
 
 - `stats` and `export`. Both need weeks of real logs before their output
   means anything.
 - Published installers or package-manager channels.
-- Per-package monorepo routing. Workspaces are listed, but one bank remains at
-  the repository root.
+- Per-package banks. One bank remains at the repository root, with generated
+  per-package summaries and a package dependency diagram.
 - Tree-sitter. The import graph comes from Bun's own transpiler for
   JavaScript and TypeScript and from regex elsewhere, which removed the
   only unknown that could have forced a redesign.

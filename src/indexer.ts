@@ -8,6 +8,7 @@ import { join, relative } from "node:path";
 import { readdir } from "node:fs/promises";
 import type { Layout } from "./paths.ts";
 import * as entryMod from "./logs/entry.ts";
+import { atomicWrite } from "./util/fs.ts";
 
 export type Doc = {
   path: string;
@@ -61,7 +62,7 @@ export async function build(layout: Layout): Promise<Index> {
 }
 
 export async function save(layout: Layout, index: Index): Promise<void> {
-  await Bun.write(layout.index, `${JSON.stringify(index)}\n`);
+  await atomicWrite(layout.index, `${JSON.stringify(index)}\n`);
 }
 
 export async function loadOrBuild(layout: Layout): Promise<Index> {

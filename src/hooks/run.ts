@@ -15,6 +15,7 @@ import { currentBranch, commitInfo } from "../util/sh.ts";
 import { redact } from "../redact.ts";
 import { isEnriched } from "../logs/digest.ts";
 import { c } from "../util/term.ts";
+import { atomicWrite, withLock } from "../util/fs.ts";
 
 const TRAILER = "Fieldbook-Task";
 
@@ -73,7 +74,7 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
 
   const trimmed = msg.replace(/\s+$/, "");
   const sep = /\n\n[A-Za-z-]+:\s/.test(trimmed) || /\n[A-Za-z-]+:\s[^\n]*$/.test(trimmed) ? "\n" : "\n\n";
-  await Bun.write(msgFile, `${trimmed}${sep}${TRAILER}: ${open.id}\n`);
+  await atomicWrite(msgFile, `${trimmed}${sep}${TRAILER}: ${open.id}\n`);
 }
 
 /** post-commit: attach the commit to its entry, or write a skeleton.
@@ -83,7 +84,10 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
 export async function postCommit(): Promise<void> {
   const ctx = await resolve();
   if (!ctx) return;
-  const { layout } = ctx;
+  await withLock(ctx.layout.store, () => postCommitLocked(ctx.layout));
+}
+
+async function postCommitLocked(layout: Layout): Promise<void> {
 
   const raw = await commitInfo("HEAD");
   if (!raw) return;
@@ -190,6 +194,6 @@ async function maybeNag(layout: Layout, hotDays: number, everyDays: number): Pro
 
     const durable = expiring.filter((e) => e.durable).length;
     note(`${expiring.length} entries past ${hotDays} days${durable ? `, ${durable} flagged durable` : ""}. Run \`fieldbook prune\`.`);
-    await Bun.write(layout.state, JSON.stringify({ ...state, lastNag: new Date().toISOString() }, null, 2));
+    await atomicWrite(layout.state, JSON.stringify({ ...state, lastNag: new Date().toISOString() }, null, 2));
   } catch { /* never fatal */ }
 }

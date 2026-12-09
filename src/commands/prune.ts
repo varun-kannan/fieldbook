@@ -17,11 +17,16 @@ import type { Entry } from "../logs/entry.ts";
 import * as digest from "../logs/digest.ts";
 import * as indexer from "../indexer.ts";
 import { heading, say, ok, warn, table, c, choose, confirm, isTTY, closePrompt } from "../util/term.ts";
+import { withLock } from "../util/fs.ts";
 
 type Outcome = "keep" | "promote" | "digest" | "drop";
 
 export async function prune(argv: string[]): Promise<number> {
   const layout = await requireLayout();
+  return withLock(layout.store, () => pruneLocked(argv, layout));
+}
+
+async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
   const cfg = await load(layout);
   const dryRun = argv.includes("--dry-run") || argv.includes("-n");
   const autoOnly = argv.includes("--auto");
@@ -153,7 +158,7 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
     }
 
     if (outcome === "promote") {
-      const { adr, path } = await digest.promote(layout, e);
+      const { adr, path } = await digest.promote(layout, e, { locked: true });
       e.promoted_to = adr;
       await entryMod.write(e);
       promoted.push(adr);

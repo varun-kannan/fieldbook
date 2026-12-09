@@ -13,6 +13,7 @@ import * as blocks from "../util/blocks.ts";
 import { erDiagram } from "../scan/details.ts";
 import { currentBranch } from "../util/sh.ts";
 import { redact } from "../redact.ts";
+import { atomicWrite } from "../util/fs.ts";
 
 export type Interview = {
   what: string; who: string; breaks: string; strange: string; dontTouch: string;
@@ -28,6 +29,7 @@ export const FILES = [
   "04-decisions.md", "05-glossary.md", "06-gotchas.md",
   "07-project-brief.md", "08-system-patterns.md", "09-active-context.md",
   "10-security.md", "memory-index.md",
+  "11-product-context.md", "12-progress.md", "13-errors.md",
 ] as const;
 
 const TODO = "<!-- TODO:enrich -->";
@@ -40,7 +42,7 @@ const bullets = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n"
 async function put(path: string, name: string, generated: string, scaffold: string) {
   const f = Bun.file(path);
   const existing = (await f.exists()) ? await f.text() : scaffold;
-  await Bun.write(path, blocks.upsert(existing, gen(name), generated));
+  await atomicWrite(path, blocks.upsert(existing, gen(name), generated));
 }
 
 /** Write the bank.
@@ -74,6 +76,10 @@ export async function writeBank(
   await w("08-system-patterns.md", "system-patterns", safe(systemPatterns(scan)), scaffoldOf("System patterns", "Routes, data, jobs, services, and diagrams proved from repository files."));
   await w("09-active-context.md", "active-context", safe(await activeContext(layout, scan, mined)), scaffoldOf("Active context and progress", "Current repository state. No reason is inferred from activity."));
   await w("10-security.md", "security", safe(security(scan)), scaffoldOf("Security", "Review pointers from dependencies and code signatures. These are facts and flags, not verdicts."));
+  await w("11-product-context.md", "product-context", safe(productContext(scan)), narrativeScaffold("Product context", ["Who uses this and what problem do they have?", "What are the key user flows?", "What outcomes and constraints define success?"]));
+  await w("12-progress.md", "progress", safe(progress(scan)), narrativeScaffold("Active work and next steps", ["What is in progress now?", "What should happen next, and why?", "What is blocked or deliberately deferred?"]));
+  await w("13-errors.md", "errors", "No scanned pitfalls. Task entries may append durable incidents and traps below this block.", narrativeScaffold("Errors and pitfalls", ["What failed, how did it present, and what fixed it?", "What should future work avoid or verify?"]));
+  await writeFeatures(layout, scan);
 
   // Fully curated: seeded once, then left alone forever.
   if (opts.seed) {
@@ -82,12 +88,79 @@ export async function writeBank(
   }
   written.push(join(layout.bank, "05-glossary.md"), join(layout.bank, "06-gotchas.md"));
 
-  await Bun.write(join(layout.bank, "flow.mmd"), flowchart(scan));
+  await atomicWrite(join(layout.bank, "flow.mmd"), flowchart(scan));
   written.push(join(layout.bank, "flow.mmd"));
-  await Bun.write(join(layout.bank, "er.mmd"), erDiagram(scan.details.models));
+  await atomicWrite(join(layout.bank, "er.mmd"), erDiagram(scan.details.models));
   written.push(join(layout.bank, "er.mmd"));
+  const routeDiagram = routeFlow(scan);
+  if (routeDiagram) { await atomicWrite(join(layout.bank, "request-flow.mmd"), routeDiagram); written.push(join(layout.bank, "request-flow.mmd")); }
+  const packageDiagram = packageFlow(scan);
+  if (packageDiagram) { await atomicWrite(join(layout.bank, "packages.mmd"), packageDiagram); written.push(join(layout.bank, "packages.mmd")); }
   await w("memory-index.md", "memory-index", await memoryIndex(layout), scaffoldOf("Memory index", "Load detailed files only when the task needs them."));
   return written;
+}
+
+function mermaidId(value: string): string { return `n${Math.abs([...value].reduce((n, c) => (n * 31 + c.charCodeAt(0)) | 0, 7))}`; }
+
+function routeFlow(scan: Scan): string {
+  if (!scan.details.routes.length) return "";
+  const lines = ["flowchart LR"];
+  const groups = new Map<string, typeof scan.details.routes>();
+  for (const route of scan.details.routes.slice(0, 24)) {
+    const key = (route.value.split(/\s+/)[1] ?? "/").split("/").filter(Boolean)[0] ?? "root";
+    const found = groups.get(key) ?? []; found.push(route); groups.set(key, found);
+  }
+  for (const [group, routes] of groups) {
+    const gid = mermaidId(`group-${group}`); lines.push(`  ${gid}["${group} routes"]`);
+    for (const route of routes.slice(0, 6)) {
+      const sid = mermaidId(route.source); lines.push(`  ${gid} --> ${sid}["${route.source}"]`);
+      const imports = scan.graph.files.find((f) => f.file.split("\\").join("/") === route.source)?.imports.filter((x) => x.startsWith(".")).slice(0, 4) ?? [];
+      for (const item of imports) lines.push(`  ${sid} --> ${mermaidId(route.source + item)}["${item}"]`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function packageFlow(scan: Scan): string {
+  if (scan.details.packages.length < 2) return "";
+  const lines = ["flowchart TD"];
+  for (const p of scan.details.packages.slice(0, 20)) lines.push(`  ${mermaidId(p.path)}["${p.name}<br/>${p.path}"]`);
+  for (const p of scan.details.packages.slice(0, 20)) for (const dep of p.dependencies) {
+    const target = scan.details.packages.find((x) => x.name === dep);
+    if (target) lines.push(`  ${mermaidId(p.path)} --> ${mermaidId(target.path)}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function narrativeScaffold(title: string, prompts: string[]): string {
+  return `# ${title}\n\nScanned facts are inside the managed block. Replace each prompt below with code-backed narrative. Mark uncertain statements \`inferred\`.\n\n${prompts.map((p) => `## ${p}\n\n${TODO}\n_Agent: fill this from the code and task history; mark inferred claims._`).join("\n\n")}\n\n`;
+}
+
+function productContext(scan: Scan): string {
+  return `## Evidence to start from\n\n${scan.details.project.purpose ? fact(scan.details.project.purpose) : "_No README purpose detected._"}\n\nDetected routes:\n\n${facts(scan.details.routes.slice(0, 12))}`;
+}
+
+function progress(scan: Scan): string {
+  const markers = Object.entries(scan.details.todos).map(([area, count]) => `- ${area}: ${count} TODO/FIXME`).join("\n");
+  return markers || "_No open work markers detected._";
+}
+
+async function writeFeatures(layout: Layout, scan: Scan): Promise<void> {
+  const dir = join(layout.bank, "features");
+  await mkdir(dir, { recursive: true });
+  const groups = new Map<string, typeof scan.details.routes>();
+  for (const route of scan.details.routes) {
+    const path = route.value.split(/\s+/)[1] ?? "root";
+    const key = path.split("/").filter(Boolean)[0] ?? "root";
+    const found = groups.get(key) ?? [];
+    found.push(route);
+    groups.set(key, found);
+  }
+  for (const [name, routes] of [...groups].slice(0, 20)) {
+    const path = join(dir, `${name.replace(/[^a-z0-9-]/gi, "-").toLowerCase()}.md`);
+    const existing = (await Bun.file(path).exists()) ? await Bun.file(path).text() : narrativeScaffold(`Feature: ${name}`, ["What user need does this feature serve?", "What invariants and edge cases matter?"]);
+    await atomicWrite(path, blocks.upsert(existing, gen(`feature:${name}`), `## Detected routes\n\n${facts(routes)}`));
+  }
 }
 
 const safe = (value: string) => redact(value, { entropyWarning: false }).text;
@@ -105,8 +178,10 @@ function systemPatterns(scan: Scan): string {
   for (const stack of scan.stacks) for (const dep of stack.deps) {
     if (/(redis|amqp|bull|kafka|sqs|stripe|aws|sendgrid|twilio|firebase|supabase|fastapi|flask|spring)/i.test(dep.name)) serviceFacts.push({ value: dep.name, source: stack.manifest });
   }
-  const models = d.models.length ? d.models.map((m) => `### ${m.name}\n\n${m.fields.map((f) => `- \`${f}\``).join("\n")}\n\n_Source: Prisma schema._`).join("\n\n") : "_No Prisma models detected._";
-  return `## HTTP routes\n\n${facts(d.routes)}\n\n## Data models\n\n${models}\n\n## Queues and jobs\n\n${facts(d.jobs)}\n\n## External services and frameworks\n\n${facts(serviceFacts)}\n\n## Module flow\n\n\`\`\`mermaid\n${flowchart(scan).replace(/^%%.*\n/, "")}\`\`\`\n\n## Entity relationships\n\n\`\`\`mermaid\n${erDiagram(d.models)}\`\`\``;
+  const models = d.models.length ? d.models.map((m) => `### ${m.name}\n\n${m.fields.map((f) => `- \`${f}\``).join("\n")}\n\n_Source: detected model definition._`).join("\n\n") : "_No data models detected._";
+  const migrations = d.migrations.map((m) => `- ${m.tool}: ${m.count}, latest \`${m.latest}\` _[source: \`${m.source}\`]_`).join("\n") || "_No migrations detected._";
+  const packages = d.packages.map((p) => `- \`${p.path}\` (${p.name}): scripts ${p.scripts.join(", ") || "none"}; dependencies ${p.dependencies.join(", ") || "none"}`).join("\n") || "_No workspace packages detected._";
+  return `## HTTP routes\n\n${facts(d.routes)}\n\n## Data models\n\n${models}\n\n## Schema contracts\n\n${facts(d.schemas)}\n\n## Migration history\n\n${migrations}\n\n## Queues and jobs\n\n${facts(d.jobs)}\n\n## Feature flags\n\n${facts(d.featureFlags)}\n\n## Workspace packages\n\n${packages}\n\n## External services and frameworks\n\n${facts(serviceFacts)}\n\n## Module flow\n\n\`\`\`mermaid\n${flowchart(scan).replace(/^%%.*\n/, "")}\`\`\`\n\n## Entity relationships\n\n\`\`\`mermaid\n${erDiagram(d.models)}\`\`\``;
 }
 
 async function activeContext(layout: Layout, scan: Scan, mined: Mined): Promise<string> {
@@ -124,17 +199,17 @@ function security(scan: Scan): string {
 
 async function memoryIndex(layout: Layout): Promise<string> {
   let names: string[] = [];
-  try { names = (await Array.fromAsync(new Bun.Glob("*.{md,mmd}").scan({ cwd: layout.bank }))).sort().filter((x) => x !== "memory-index.md"); } catch { /* first write */ }
-  const summaries: Record<string, string> = { "00-overview.md": "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, and Mermaid diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped Prisma entity relationship diagram." };
+  try { names = (await Array.fromAsync(new Bun.Glob("**/*.{md,mmd}").scan({ cwd: layout.bank }))).sort().filter((x) => x !== "memory-index.md"); } catch { /* first write */ }
+  const summaries: Record<string, string> = { "00-overview.md": "Always-loaded operating rules and repository shape.", "01-architecture.md": "Module map, entry points, ownership, and activity.", "02-stack.md": "Languages, runtimes, dependencies, scripts, CI, and infrastructure.", "03-conventions.md": "Formatting, linting, type, and commit conventions.", "04-decisions.md": "Permanent ADRs promoted from durable task logs.", "05-glossary.md": "Human-written domain vocabulary.", "06-gotchas.md": "Human-written landmines and deployment notes.", "07-project-brief.md": "Purpose, repository structure, entry points, and workspaces.", "08-system-patterns.md": "Routes, models, jobs, services, contracts, migrations, and diagrams.", "09-active-context.md": "Branch, TODOs, recent task logs, and git activity.", "10-security.md": "Environment names and code areas needing security review.", "11-product-context.md": "Users, problems, key flows, success criteria, and scanned evidence.", "12-progress.md": "Current work, next steps, blockers, and open markers.", "13-errors.md": "Durable failures, fixes, and pitfalls for future changes.", "flow.mmd": "Capped module dependency graph.", "er.mmd": "Capped detected-model entity relationship diagram.", "request-flow.mmd": "Capped HTTP route-group to imported-module flows.", "packages.mmd": "Workspace package and app dependency graph." };
   const rows: string[] = [];
-  for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); rows.push(`| \`${name}\` | ${summaries[name] ?? "Repository memory."} | ~${Math.ceil(body.length / 4)} |`); }
+  for (const name of names) { const body = await Bun.file(join(layout.bank, name)).text(); const summary = summaries[name] ?? (name.startsWith("features/") ? "Detected routes and narrative for one feature area." : "Repository memory."); rows.push(`| \`${name}\` | ${summary} | ~${Math.ceil(body.length / 4)} |`); }
   const always = await Bun.file(join(layout.bank, "00-overview.md")).text();
   return `## Loading budget\n\nOnly \`00-overview.md\` is imported automatically. Its current estimate is ~${Math.ceil(always.length / 4)} tokens. Everything below is on demand.\n\n| File | Summary | Estimated tokens |\n|---|---|---:|\n${rows.join("\n")}`;
 }
 
 async function writeOnce(path: string, content: string) {
   if (await Bun.file(path).exists()) return;
-  await Bun.write(path, content);
+  await atomicWrite(path, content);
 }
 
 /* ---------------------------------------------------------------- */

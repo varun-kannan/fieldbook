@@ -15,6 +15,7 @@ import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as entryMod from "../logs/entry.ts";
 import { ask, confirm, heading, ok, say, step, table, warn, die, c, isTTY, closePrompt } from "../util/term.ts";
+import { atomicWrite } from "../util/fs.ts";
 
 export async function init(argv: string[]): Promise<number> {
   const force = argv.includes("--force");
@@ -65,9 +66,9 @@ export async function init(argv: string[]): Promise<number> {
   step("Writing the store...");
   await mkdir(layout.hot, { recursive: true });
   await mkdir(layout.digest, { recursive: true });
-  await Bun.write(layout.config, renderConfig(cfg));
-  await Bun.write(join(layout.hot, ".gitkeep"), "");
-  await Bun.write(join(layout.digest, ".gitkeep"), "");
+  await atomicWrite(layout.config, renderConfig(cfg));
+  await atomicWrite(join(layout.hot, ".gitkeep"), "");
+  await atomicWrite(join(layout.digest, ".gitkeep"), "");
   const written = await bank.writeBank(layout, s, mined, iv, projectName, { seed: true });
   ok(`${written.length} bank files written`);
 
@@ -75,7 +76,7 @@ export async function init(argv: string[]): Promise<number> {
   const detected = allTools ? rules.TARGETS : await rules.detect(root);
   const injected = await rules.inject(root, detected);
   cfg.rules.targets = detected.map((t) => t.file);
-  await Bun.write(layout.config, renderConfig(cfg));
+  await atomicWrite(layout.config, renderConfig(cfg));
 
   heading("Rules");
   if (detected.length === 0) {
@@ -172,7 +173,7 @@ async function ensureGitignore(root: string) {
     ".fieldbook/.state.json",
     "",
   ].join("\n");
-  await Bun.write(path, existing.replace(/\s*$/, "") + add);
+  await atomicWrite(path, existing.replace(/\s*$/, "") + add);
 }
 
 async function countTodos(layout: ReturnType<typeof layoutFor>): Promise<number> {

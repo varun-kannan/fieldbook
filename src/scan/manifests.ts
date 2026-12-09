@@ -112,5 +112,6 @@ export async function workspaces(root: string): Promise<string[]> {
   const gowork = await readText(join(root, "go.work"));
   if (gowork) for (const m of gowork.matchAll(/^\s+(\.\S+)/gm)) found.push(m[1] ?? "");
   if (await Bun.file(join(root, "turbo.json")).exists()) found.push("(turbo)");
+  if (await Bun.file(join(root, "nx.json")).exists()) found.push("(nx)");
   return [...new Set(found.filter(Boolean))];
 }

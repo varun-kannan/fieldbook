@@ -11,6 +11,7 @@
 import { join, dirname } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
 import * as blocks from "../util/blocks.ts";
+import { atomicWrite } from "../util/fs.ts";
 
 export type Target = {
   id: string;
@@ -81,6 +82,13 @@ Set \`durable: true\` in the entry frontmatter when the change embeds a
 decision that will still matter in six months. The flag keeps the entry
 hot until someone chooses whether to promote it into the permanent bank.
 
+**Keep narrative current:** at task end, fill relevant \`TODO:enrich\`
+sections in product context, active work, features, and pitfalls. When a
+decision is made, record rejected alternatives in \`04-decisions.md\` or
+the durable task entry. When a failure teaches a reusable lesson, append it
+to \`13-errors.md\`. Mark anything reconstructed rather than witnessed as
+\`inferred\`.
+
 **If anything you learn contradicts the bank, update the bank.**`;
 }
 
@@ -101,7 +109,7 @@ async function writeManaged(path: string, name: string, comment: "html" | "hash"
   const m = blocks.markers(name, comment);
   const next = blocks.upsert(existing, m, content);
   if (had && next === existing) return "unchanged";
-  await Bun.write(path, next);
+  await atomicWrite(path, next);
   return had ? "updated" : "created";
 }
 

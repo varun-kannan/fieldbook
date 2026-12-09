@@ -9,11 +9,20 @@ import * as rules from "../rules/inject.ts";
 import * as indexer from "../indexer.ts";
 import { basename } from "node:path";
 import { heading, ok, step, table, c, say } from "../util/term.ts";
+import { atomicWrite, withLock } from "../util/fs.ts";
+import { repairCorruptedShas } from "../logs/entry.ts";
 
 export async function sync(argv: string[]): Promise<number> {
   const allTools = argv.includes("--all-tools");
   const layout = await requireLayout();
+  return withLock(layout.store, () => syncLocked(argv, layout));
+}
+
+async function syncLocked(argv: string[], layout: Awaited<ReturnType<typeof requireLayout>>): Promise<number> {
+  const allTools = argv.includes("--all-tools");
   const cfg = await load(layout);
+  const repaired = await repairCorruptedShas(layout);
+  if (repaired) ok(`Repaired ${repaired} corrupted short commit id${repaired === 1 ? "" : "s"}`);
 
   heading(`fieldbook sync: ${basename(layout.root)}`);
 
@@ -30,7 +39,7 @@ export async function sync(argv: string[]): Promise<number> {
   const detected = allTools ? rules.TARGETS : await rules.detect(layout.root);
   const injected = await rules.inject(layout.root, detected);
   cfg.rules.targets = detected.map((t) => t.file);
-  await Bun.write(layout.config, renderConfig(cfg));
+  await atomicWrite(layout.config, renderConfig(cfg));
   table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow("skipped") : c.green(r.action)]));
 
   step("Rebuilding the index...");

@@ -114,7 +114,7 @@ describe("the write path", () => {
 
   test("the skeleton shows up as pending", async () => {
     const { out } = await fb("pending");
-    expect(out).toContain("needs a narrative");
+    expect(out).toContain("a narrative");
   });
 
   test("log --new opens a task", async () => {

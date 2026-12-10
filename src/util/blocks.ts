@@ -17,7 +17,13 @@ export function markers(name: string, comment: "html" | "hash" | "slash" = "html
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export function has(text: string, m: Marker): boolean {
-  return text.includes(m.begin) && text.includes(m.end);
+  const begins = text.split(m.begin).length - 1;
+  const ends = text.split(m.end).length - 1;
+  if (begins === 0 && ends === 0) return false;
+  if (begins !== 1 || ends !== 1 || text.indexOf(m.begin) > text.indexOf(m.end)) {
+    throw new Error(`Malformed managed block ${m.begin}: expected exactly one BEGIN followed by exactly one END.`);
+  }
+  return true;
 }
 
 export function read(text: string, m: Marker): string | null {

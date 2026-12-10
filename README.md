@@ -132,7 +132,7 @@ your-repo/
 | `log --new` | Start a task entry. `--close` finishes it |
 | `search <q>` | Query the bank and the logs, ranked. `--json` |
 | `pending` | Task entries and bank sections still missing narrative |
-| `prune` | Retire expiring entries. `--dry-run`, `--auto` |
+| `prune` | Retire expiring entries. `--dry-run`, `--auto`, `--days N`, `--include-dirty` |
 | `promote <id>` | Lift one decision into the bank now |
 | `doctor` | Find drift and offer repairs. `--fix`, `--json` |
 
@@ -159,7 +159,9 @@ that are already installed and leaves removed hooks removed.
 
 Hooks go where git runs them (`git rev-parse --git-path hooks`), which
 respects `core.hooksPath` and, in a linked worktree, is the shared hooks
-directory of the main repository. An existing shell hook is wrapped: its
+directory of the main repository. The effective directory must stay inside
+the work tree or git common directory, so a global hooks path is reported and
+left unchanged. An existing shell hook is wrapped: its
 body runs in a subshell, fieldbook runs after it, and the hook exits with
 the original status. Any other existing hook (Python, Node, a binary, or
 a symlink) is moved aside to `<hook>.fieldbook-orig`, untouched, and a
@@ -390,6 +392,10 @@ that run, but `sync` leaves the file as it is and `prune` refuses to run,
 since the default retention could delete logs kept for longer. `doctor`
 reports the error. `sync` rewrites `config.yml` only when a saved value
 actually changes, so comments in it survive.
+
+Retention day values and `prune --days` must be integers from 1 to 36500.
+Prune leaves tracked task files with uncommitted changes hot unless
+`--include-dirty` is passed.
 
 ## Loading budget
 

@@ -3,6 +3,7 @@
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
 import { relative, join } from "node:path";
+import { readdir } from "node:fs/promises";
 import { requireLayout, binPath, findRoot, storeLayout, layoutFor, validateStore, requestedStore, type Layout } from "../paths.ts";
 import { loadChecked } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
@@ -11,12 +12,14 @@ import * as rules from "../rules/inject.ts";
 import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as blocks from "../util/blocks.ts";
+import * as fm from "../util/fm.ts";
 import { FILES } from "../bank/write.ts";
 import * as scan from "../scan/index.ts";
 import * as sources from "../sources.ts";
 import { ensureGitignore } from "../store.ts";
 import { redact } from "../redact.ts";
-import { commitExists, hasCommits } from "../util/sh.ts";
+import { commitExists, hasCommits, git } from "../util/sh.ts";
+import { withLock } from "../util/fs.ts";
 import { heading, say, ok, warn, c, confirm, isTTY, closePrompt } from "../util/term.ts";
 import { inline } from "../util/text.ts";
 
@@ -72,13 +75,29 @@ async function check(argv: string[]): Promise<number> {
     const p = join(layout.bank, f);
     if (!(await Bun.file(p).exists())) { findings.push({ level: "error", msg: `Missing bank file ${f}. Run \`fieldbook sync\`.` }); continue; }
     const text = await Bun.file(p).text();
+    const begins = text.match(/BEGIN fieldbook:/g)?.length ?? 0;
+    const ends = text.match(/END fieldbook:/g)?.length ?? 0;
+    if (begins !== ends) findings.push({ level: "error", msg: `${f} has malformed fieldbook managed blocks.` });
     const todos = text.split("<!-- TODO:enrich -->").length - 1;
     if (todos) findings.push({ level: "info", msg: `${f} has ${todos} section${todos === 1 ? "" : "s"} still needing narrative.` });
   }
 
   // --- entries ---------------------------------------------------
+  try {
+    for (const item of await readdir(layout.hot, { withFileTypes: true })) {
+      if (!item.name.endsWith(".md")) continue;
+      const path = join(layout.hot, item.name);
+      const rel = relative(layout.root, path);
+      if (item.isDirectory()) { findings.push({ level: "warn", msg: `${rel} is a directory and is ignored.` }); continue; }
+      if (!item.isFile()) continue;
+      const id = fm.str(fm.parse(await Bun.file(path).text()).front, "id");
+      if (!entryMod.TASK_ID.test(id)) findings.push({ level: "error", msg: `${rel} has invalid task id ${id || "(missing)"}.` });
+    }
+  } catch { /* absent hot directory has no entries */ }
   const entries = await entryMod.listHot(layout);
   const hasHistory = await hasCommits();
+  const incomplete = (await git("-C", layout.root, "rev-parse", "--is-shallow-repository")) === "true"
+    || Boolean(await git("-C", layout.root, "config", "--get-regexp", "^remote\\..*\\.promisor$"));
   let orphans = 0;
   for (const e of entries) {
     const rel = relative(layout.root, e.path);
@@ -98,11 +117,13 @@ async function check(argv: string[]): Promise<number> {
           orphans += 1;
           findings.push({
             level: "warn", msg: `${rel} references ${sha}, which is not in this repository. A rebase or a force-push usually explains it.`,
-            fix: async () => {
-              e.commits = e.commits.filter((s) => s !== sha);
-              await entryMod.write(e);
-              return `unlinked ${sha} from ${e.id}`;
-            },
+            ...(incomplete ? {} : { fix: async () => {
+              const fresh = await entryMod.read(e.path);
+              if (!fresh) return `left ${sha} unchanged`;
+              fresh.commits = fresh.commits.filter((s) => s !== sha);
+              await entryMod.write(fresh);
+              return `unlinked ${sha} from ${fresh.id}`;
+            } }),
           });
         }
       }
@@ -226,9 +247,11 @@ async function check(argv: string[]): Promise<number> {
   if (!go) { say(c.gray("Run `fieldbook doctor --fix` to apply repairs.")); closePrompt(); return 1; }
 
   say("");
-  for (const f of fixable) {
-    try { ok(await f.fix!()); } catch (err) { warn(`could not repair: ${String(err)}`); }
-  }
+  await withLock(layout.store, async () => {
+    for (const f of fixable) {
+      try { ok(await f.fix!()); } catch (err) { warn(`could not repair: ${inline(String(err))}`); }
+    }
+  });
   closePrompt();
   return 0;
 }

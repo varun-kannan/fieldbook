@@ -89,9 +89,11 @@ function moduleOf(rel: string): string {
   const parts = rel.split(sep);
   if (parts.length === 1) return "(root)";
   if (parts[0] === "src" || parts[0] === "lib" || parts[0] === "app" || parts[0] === "internal" || parts[0] === "pkg") {
-    return parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+    const name = parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+    return /^[A-Za-z0-9._/-]+$/.test(name) && name.length <= 40 ? name : "(other)";
   }
-  return parts[0] ?? "(root)";
+  const name = parts[0] ?? "(root)";
+  return /^[A-Za-z0-9._-]+$/.test(name) && name.length <= 40 ? name : "(other)";
 }
 
 export async function build(root: string, files: string[]): Promise<Graph> {

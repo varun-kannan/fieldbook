@@ -209,7 +209,7 @@ describe("retention", () => {
       .filter((t) => /^durable: true/m.test(t)).length;
     expect(durableCount).toBeGreaterThan(0);
 
-    const { code, out } = await fb("prune");
+    const { code, out } = await fb("prune", "--include-dirty");
     expect(code).toBe(0);
     expect(out).toContain("digested");
 

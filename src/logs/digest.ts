@@ -38,9 +38,11 @@ export async function appendDigest(layout: Layout, month: string, lines: string[
   await mkdir(layout.digest, { recursive: true });
   const path = join(layout.digest, `${month}.md`);
   const f = Bun.file(path);
-  const existing = (await f.exists()) ? await f.text() : `# ${month}\n\nRetired task entries. One line each, still greppable.\nFull reasoning for anything promoted lives in \`bank/04-decisions.md\`.\n`;
+  let existing = (await f.exists()) ? await f.text() : `# ${month}\n\nRetired task entries. One line each, still greppable.\nFull reasoning for anything promoted lives in \`bank/04-decisions.md\`.\n`;
   const m = blocks.markers(`digest:${month}`, "html");
-  const current = blocks.read(existing, m) ?? "";
+  let current = "";
+  try { current = blocks.read(existing, m) ?? ""; blocks.has(existing, m); }
+  catch { existing = existing.split("\n").filter((line) => line.trim() !== m.begin && line.trim() !== m.end).join("\n"); }
   const merged = [...current.split("\n").filter((l) => l.trim()), ...lines];
   await atomicWrite(path, blocks.upsert(existing, m, merged.join("\n")));
   return path;

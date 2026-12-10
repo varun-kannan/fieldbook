@@ -10,6 +10,7 @@
  *  append-only log would conflict on every merge. */
 import { join } from "node:path";
 import { readdir, mkdir } from "node:fs/promises";
+import { relative } from "node:path";
 import type { Layout } from "../paths.ts";
 import * as fm from "../util/fm.ts";
 import { atomicWrite } from "../util/fs.ts";
@@ -74,17 +75,21 @@ export function blank(id = newId()): Omit<Entry, "path"> {
   };
 }
 
-function toEntry(path: string, text: string): Entry {
+export const TASK_ID = /^t-[a-z0-9]+$/;
+
+export function toEntry(path: string, text: string): Entry | null {
   const { front, body } = fm.parse(text);
   const stat = (front.diff_stat ?? {}) as Record<string, unknown>;
   const origin = fm.str(front, "origin", "witnessed");
   const extra = Object.fromEntries(Object.entries(front).filter(([k]) => !KNOWN.has(k) && k !== "_malformed"));
   const durable = fm.boolValue(front.durable);
+  const id = fm.str(front, "id");
+  if (!TASK_ID.test(id)) return null;
   return {
     ...(Object.keys(extra).length ? { extra } : {}),
     ...(durable === null && front.durable !== undefined && front.durable !== null ? { durableRaw: front.durable } : {}),
     path,
-    id: fm.str(front, "id"),
+    id,
     title: fm.str(front, "title"),
     branch: fm.str(front, "branch"),
     author: fm.str(front, "author"),
@@ -132,8 +137,8 @@ export async function read(path: string): Promise<Entry | null> {
 
 async function listDir(dir: string): Promise<string[]> {
   try {
-    const names = await readdir(dir);
-    return names.filter((n) => n.endsWith(".md")).sort().map((n) => join(dir, n));
+    const names = await readdir(dir, { withFileTypes: true });
+    return names.filter((n) => n.isFile() && n.name.endsWith(".md")).map((n) => n.name).sort().map((n) => join(dir, n));
   } catch {
     return [];
   }
@@ -146,6 +151,12 @@ export async function listHot(layout: Layout): Promise<Entry[]> {
     if (e?.id) out.push(e);
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+async function newestHot(layout: Layout, limit: number): Promise<Entry[]> {
+  const paths = (await listDir(layout.hot)).slice(-limit);
+  const entries = await Promise.all(paths.map(read));
+  return entries.filter((entry): entry is Entry => entry !== null);
 }
 
 export async function byId(layout: Layout, id: string): Promise<Entry | null> {
@@ -165,9 +176,15 @@ export async function byId(layout: Layout, id: string): Promise<Entry | null> {
  *  This is discovered rather than tracked in a pointer file, so it still
  *  works when an agent writes the entry by hand, which is the usual case. */
 export async function openTask(layout: Layout, branch: string): Promise<Entry | null> {
-  const open = (await listHot(layout)).filter((e) => !e.closed);
+  const future = Date.now() + 864e5;
+  const open = (await newestHot(layout, 200)).filter((e) => !e.closed && (!Number.isFinite(Date.parse(e.date)) || Date.parse(e.date) <= future));
   const mine = open.filter((e) => e.branch === branch);
-  const pool = mine.length ? mine : open.filter((e) => !e.branch);
+  const unbranched = [];
+  for (const entry of open.filter((e) => !e.branch)) {
+    const tracked = await git("-C", layout.root, "ls-files", "--error-unmatch", "--", relative(layout.root, entry.path));
+    if (!tracked) unbranched.push(entry);
+  }
+  const pool = mine.length ? mine : unbranched;
   return pool.sort((a, b) => a.date.localeCompare(b.date)).at(-1) ?? null;
 }
 

@@ -48,18 +48,18 @@ export type CommitInfo = {
  *  the header, the full message and the per-file stats come back
  *  together. */
 export async function commitInfo(ref = "HEAD"): Promise<CommitInfo | null> {
-  const RS = "\x1e", US = "\x1f";
-  const raw = await git("show", "--numstat", `--format=%H${US}%s${US}%an${US}%aI${US}%B${RS}`, ref);
-  if (!raw) return null;
-
-  const cut = raw.indexOf(RS);
-  if (cut === -1) return null;
-  const [sha = "", subject = "", author = "", date = "", message = ""] = raw.slice(0, cut).split(US);
+  const clean = (value = "") => value.replace(/[\x1e\x1f]/g, "");
+  const header = await $`git log -1 -z --format=%H%x00%s%x00%an%x00%aI%x00%B ${ref}`.quiet().nothrow();
+  if (header.exitCode !== 0) return null;
+  const [sha = "", subject = "", author = "", date = "", message = ""] = header.stdout.toString().split("\0").map(clean);
+  if (!sha) return null;
+  const diff = await $`git diff-tree --root --no-commit-id --numstat -r -z ${ref}`.quiet().nothrow();
+  if (diff.exitCode !== 0) return null;
 
   let added = 0, removed = 0;
   const files: string[] = [];
   const stats: FileStat[] = [];
-  for (const line of raw.slice(cut + 1).split("\n")) {
+  for (const line of diff.stdout.toString().split("\0")) {
     if (!line.trim()) continue;
     const [a = "", r = "", ...rest] = line.split("\t");
     const path = rest.join("\t");

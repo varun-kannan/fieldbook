@@ -75,7 +75,7 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
 
   const branch = await currentBranch();
   const open = await entryMod.openTask(ctx.layout, branch);
-  if (!open) return;
+  if (!open || !entryMod.TASK_ID.test(open.id)) return;
 
   const trimmed = msg.replace(/\s+$/, "");
   const sep = /\n\n[A-Za-z-]+:\s/.test(trimmed) || /\n[A-Za-z-]+:\s[^\n]*$/.test(trimmed) ? "\n" : "\n\n";

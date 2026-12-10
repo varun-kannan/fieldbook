@@ -16,6 +16,7 @@ import { currentBranch } from "../util/sh.ts";
 import { redact } from "../redact.ts";
 import { atomicWrite } from "../util/fs.ts";
 import { cell, inline, label } from "../util/text.ts";
+import { warn } from "../util/term.ts";
 
 export type Interview = {
   what: string; who: string; breaks: string; strange: string; dontTouch: string;
@@ -75,10 +76,14 @@ export async function writeBank(
     return name === undefined || blocks.has(await f.text(), gen(name));
   };
   const w = async (file: string, name: string, generated: string, scaffold: string) => {
-    if (file !== "memory-index.md" && (await keep(file, name))) return;
     const p = join(layout.bank, file);
-    await put(p, name, generated, scaffold);
-    written.push(p);
+    try {
+      if (file !== "memory-index.md" && (await keep(file, name))) return;
+      await put(p, name, generated, scaffold);
+      written.push(p);
+    } catch (error) {
+      warn(`${inline(p)}: ${inline(error instanceof Error ? error.message : String(error))}`);
+    }
   };
   const whole = async (file: string, content: string) => {
     if (await keep(file)) return;

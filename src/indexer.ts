@@ -26,7 +26,7 @@ export type Index = { builtAt: string; docs: Doc[] };
 
 async function mdIn(dir: string): Promise<string[]> {
   try {
-    return (await readdir(dir)).filter((n) => n.endsWith(".md") || n.endsWith(".mmd")).map((n) => join(dir, n));
+    return (await readdir(dir, { withFileTypes: true })).filter((n) => n.isFile() && (n.name.endsWith(".md") || n.name.endsWith(".mmd"))).map((n) => join(dir, n.name));
   } catch { return []; }
 }
 

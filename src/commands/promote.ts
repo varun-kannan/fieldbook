@@ -6,6 +6,8 @@ import * as digest from "../logs/digest.ts";
 import * as indexer from "../indexer.ts";
 import { heading, table, say, warn, c, ok } from "../util/term.ts";
 import { relative } from "node:path";
+import { withLock } from "../util/fs.ts";
+import { inline } from "../util/text.ts";
 
 export async function promote(argv: string[]): Promise<number> {
   const id = argv.find((a) => !a.startsWith("-"));
@@ -24,14 +26,21 @@ export async function promote(argv: string[]): Promise<number> {
     return 1;
   }
 
-  const { adr, path } = await digest.promote(layout, e);
-  e.promoted_to = adr;
-  e.durable = true;
-  await entryMod.write(e);
+  const { adr, path } = await withLock(layout.store, async () => {
+    const fresh = await entryMod.read(e.path);
+    if (!fresh) throw new Error(`Entry ${inline(e.id)} disappeared before promotion.`);
+    const promoted = await digest.promote(layout, fresh, { locked: true });
+    const latest = await entryMod.read(e.path);
+    if (!latest) throw new Error(`Entry ${inline(e.id)} disappeared before promotion.`);
+    latest.promoted_to = promoted.adr;
+    latest.durable = true;
+    await entryMod.write(latest);
+    return promoted;
+  });
   await indexer.save(layout, await indexer.build(layout));
 
   heading("Promoted");
-  table([["entry", e.id], ["record", c.green(adr)], ["file", relative(process.cwd(), path)]]);
+  table([["entry", inline(e.id)], ["record", c.green(inline(adr))], ["file", inline(relative(process.cwd(), path))]]);
   say("");
   say(c.gray("The entry stays hot until it expires. When it does, the decision is"));
   say(c.gray("already safe and only the disposable part of the entry is deleted."));

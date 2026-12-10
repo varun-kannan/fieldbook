@@ -19,6 +19,7 @@ import * as digest from "../logs/digest.ts";
 import * as indexer from "../indexer.ts";
 import { heading, say, ok, warn, fail, table, c, choose, confirm, isTTY, closePrompt } from "../util/term.ts";
 import { withLock } from "../util/fs.ts";
+import { git } from "../util/sh.ts";
 
 type Outcome = "keep" | "promote" | "digest" | "drop";
 
@@ -35,12 +36,18 @@ async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
   const dryRun = argv.includes("--dry-run") || argv.includes("-n");
   const autoOnly = argv.includes("--auto");
   const days = flagNumber(argv, "--days") ?? cfg.retention.hot_days;
+  if (!Number.isInteger(days) || days < 1 || days > 36_500) { fail("--days must be an integer from 1 to 36500."); return 1; }
 
   const cutoff = Date.now() - days * 864e5;
   const all = await entryMod.listHot(layout);
+  const includeDirty = argv.includes("--include-dirty");
+  const dirty = new Set<string>();
+  if (!includeDirty) for (const entry of all) {
+    if (await git("-C", layout.root, "diff", "HEAD", "--name-only", "--", relative(layout.root, entry.path))) dirty.add(entry.path);
+  }
   const past = all.filter((e) => {
     const t = Date.parse(e.date || "");
-    return Number.isFinite(t) && t < cutoff;
+    return !dirty.has(e.path) && Number.isFinite(t) && Math.min(t, Date.now()) < cutoff;
   });
   // An entry whose durable flag cannot be read is left exactly as it is.
   const unclear = past.filter((e) => e.durableRaw !== undefined);
@@ -48,6 +55,7 @@ async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
 
   heading("fieldbook prune");
   if (unclear.length) warn(`${unclear.length} expiring ${unclear.length === 1 ? "entry has" : "entries have"} a durable value that is not true or false (${unclear.map((e) => inline(e.id)).slice(0, 3).join(", ")}). Left hot; \`fieldbook doctor\` lists them.`);
+  if (dirty.size) warn(`${dirty.size} hot ${dirty.size === 1 ? "entry has" : "entries have"} uncommitted changes and will not be pruned without --include-dirty.`);
   if (!expiring.length) {
     ok(`Nothing past ${days} days. ${all.length} ${all.length === 1 ? "entry" : "entries"} in hot.`);
     return 0;
@@ -151,12 +159,14 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
 
   for (const e of expiring) {
     const outcome = results.get(e.id) ?? "keep";
+    const fresh = await entryMod.read(e.path);
+    if (!fresh) continue;
 
     if (outcome === "keep") {
       // Resetting the date is what "resets the clock" means. The entry
       // stays exactly as written, it just stops expiring today.
-      e.date = new Date().toISOString();
-      await entryMod.write(e);
+      fresh.date = new Date().toISOString();
+      await entryMod.write(fresh);
       kept += 1;
       continue;
     }
@@ -168,15 +178,15 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
     }
 
     if (outcome === "promote") {
-      const { adr, path } = await digest.promote(layout, e, { locked: true });
-      e.promoted_to = adr;
-      await entryMod.write(e);
+      const { adr, path } = await digest.promote(layout, fresh, { locked: true });
+      const latest = await entryMod.read(e.path);
+      if (latest) { latest.promoted_to = adr; await entryMod.write(latest); }
       promoted.push(adr);
       digestFiles.push(path);
     }
 
-    const month = digest.monthOf(e);
-    (digested[month] ??= []).push(digest.digestLine(e));
+    const month = digest.monthOf(fresh);
+    (digested[month] ??= []).push(digest.digestLine(fresh));
     digestedCount += 1;
   }
 
@@ -198,5 +208,5 @@ function flagNumber(argv: string[], flag: string): number | null {
   const i = argv.indexOf(flag);
   if (i === -1) return null;
   const n = Number(argv[i + 1]);
-  return Number.isFinite(n) ? n : null;
+  return Number.isFinite(n) ? n : Number.NaN;
 }

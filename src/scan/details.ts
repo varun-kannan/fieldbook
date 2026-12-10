@@ -1,5 +1,6 @@
 import { basename, dirname, extname, posix, relative, sep } from "node:path";
 import { pythonProject } from "./manifests.ts";
+import { inline } from "../util/text.ts";
 
 export type SourceFact = { value: string; source: string; inferred?: boolean };
 export type Model = { name: string; fields: string[]; relations: string[] };
@@ -123,7 +124,8 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   const py = pyPath ? pythonProject(await text(pyPath)) : null;
   const pySource = py?.table ? `pyproject.toml:${py.table}` : "";
   const npmName = typeof pkg.name === "string" ? pkg.name : "";
-  const npmDescription = typeof pkg.description === "string" ? pkg.description : "";
+  const concise = (value: string) => inline(value).split(/(?<=[.!?])\s/, 1)[0]!.slice(0, 160).trim();
+  const npmDescription = typeof pkg.description === "string" ? concise(pkg.description) : "";
   const [manifestName, nameSource] = npmName ? [npmName, "package.json:name"] : py?.name ? [py.name, `${pySource}.name`] : ["", ""];
   const [manifestDescription, descriptionSource] = npmDescription ? [npmDescription, "package.json:description"] : py?.description ? [py.description, `${pySource}.description`] : ["", ""];
   const entrypoints: SourceFact[] = [];
@@ -131,7 +133,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   const project = {
     name: { value: manifestName || basename(root), source: manifestName ? nameSource : "repository directory (inferred)", inferred: !manifestName },
     description: manifestDescription ? { value: manifestDescription, source: descriptionSource } : undefined,
-    purpose: paragraph(readmeText) ? { value: paragraph(readmeText), source: relative(root, readme!) } : undefined,
+    purpose: paragraph(readmeText) ? { value: concise(paragraph(readmeText)), source: relative(root, readme!) } : undefined,
   };
 
   const structure: SourceFact[] = [];
@@ -150,7 +152,8 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
   for (const [lock, manager] of [["bun.lock", "Bun"], ["bun.lockb", "Bun"], ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "Yarn"], ["package-lock.json", "npm"], ["uv.lock", "uv"], ["poetry.lock", "Poetry"]] as const) {
     if (rels.includes(lock)) add(infra, `Package manager: ${manager}`, lock);
   }
-  for (const name of Object.keys(deps)) {
+  const npmPackage = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+  for (const name of Object.keys(deps).filter((name) => npmPackage.test(name))) {
     if (/^(express|fastify|next|fastapi|flask|spring|@nestjs\/core)$/.test(name)) add(services, name, "package.json dependencies");
     if (/(redis|amqplib|bull|kafka|sqs|stripe|aws-sdk|@aws-sdk|sendgrid|twilio|firebase|supabase)/i.test(name)) add(services, name, "package.json dependencies");
     if (/(jest|vitest|mocha|ava|playwright|cypress|pytest)/i.test(name)) add(testing, name, "package.json dependencies");
@@ -200,11 +203,11 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
     const area = dirname(rel) === "." ? "(root)" : dirname(rel).split("/").slice(0, 2).join("/");
     const count = (code.match(/\b(?:TODO|FIXME)\b/g) ?? []).length; if (count) todos[area] = (todos[area] ?? 0) + count;
-    for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^"'`\n]+)["'`]/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
-    for (const declared of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Router\(|[\w.]+\.Router\()/g)) {
-      const escaped = declared[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const route = new RegExp(`\\b${escaped}\\.(get|post|put|patch|delete|options|head)\\(\\s*[\"'\x60]([^\"'\x60\\n]+)[\"'\x60]`, "g");
-      for (const m of code.matchAll(route)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    const validRoute = (value: string) => /^\/[A-Za-z0-9._~!$&'()*+,;=:@%{}?\/[\]-]*$/.test(value);
+    for (const m of code.matchAll(/\b(?:app|router|server)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^\s"'`]+)["'`]/g)) if (validRoute(m[2]!)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
+    const routers = new Set([...code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Router\(|[\w.]+\.Router\()/g)].map((m) => m[1]!));
+    for (const m of code.matchAll(/\b(\w+)\.(get|post|put|patch|delete|options|head)\(\s*["'`]([^\s"'`]+)["'`]/g)) {
+      if (routers.has(m[1]!) && validRoute(m[3]!)) add(routes, `${m[2]!.toUpperCase()} ${m[3]}`, rel);
     }
     for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"'\n]+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"'\n]*)["']/g)) {

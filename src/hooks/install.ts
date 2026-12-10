@@ -33,10 +33,30 @@ async function lstatOrNull(path: string) {
 }
 
 const LINKED_PATH_REASON = "effective hooks path contains a symlink";
+const OUTSIDE_PATH_REASON = "effective hooks path is outside the repository and git common directory";
+
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
 
 async function hooksPathReason(root: string, dir: string): Promise<string | null> {
-  const rel = relative(root, dir);
-  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  const commonRaw = await git("-C", root, "rev-parse", "--git-common-dir");
+  const common = isAbsolute(commonRaw) ? commonRaw : join(root, commonRaw || ".git");
+  if (within(root, dir)) {
+    try {
+      await assertNoLinks(root, dir, "dir");
+      return null;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes(" is a symlink.")) return LINKED_PATH_REASON;
+      throw error;
+    }
+  }
+  const resolvedRoot = await realpath(root);
+  const resolvedCommon = await realpath(common).catch(() => common);
+  const resolvedDir = await realpath(dir).catch(() => dir);
+  if (!within(resolvedRoot, resolvedDir) && !within(resolvedCommon, resolvedDir) && !within(common, dir)) return OUTSIDE_PATH_REASON;
+  if (within(resolvedCommon, resolvedDir)) return null;
   try {
     await assertNoLinks(root, dir, "dir");
     return null;
@@ -88,10 +108,11 @@ function callOriginal(hook: HookName, managed: string): string {
  *  install() passes it through validateStore, which limits it to
  *  characters that need no shell escaping. */
 function script(hook: HookName, bin: string, store: string): string {
+  const fallbackPath = (process.env.PATH ?? "").split(":").filter((entry) => isAbsolute(entry)).join(":");
   return [
     `if [ -x "${bin}" ]; then`,
     `  "${bin}" hook ${hook} --store "${store}" "$@" || true`,
-    `elif command -v fieldbook >/dev/null 2>&1; then`,
+    `elif PATH="${fallbackPath}" command -v fieldbook >/dev/null 2>&1; then`,
     `  fieldbook hook ${hook} --store "${store}" "$@" || true`,
     `fi`,
   ].join("\n");

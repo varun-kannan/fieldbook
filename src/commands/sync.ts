@@ -50,7 +50,7 @@ async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   const injected = await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode);
   const before = JSON.stringify(cfg.rules);
   cfg.rules.targets = rules.selectedFiles(sel);
-  cfg.rules.requested = sel.requested ?? [];
+  if (!sel.ignored.length) cfg.rules.requested = sel.requested ?? [];
   cfg.rules.mode = sel.mode;
   // Rendering drops hand-written comments, so the file is only rewritten
   // when a value it records has changed.
@@ -59,7 +59,7 @@ async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   // Hooks that exist are pointed at this store; hooks someone removed
   // stay removed.
   const hookResults = await hooks.install(layout.root, layout.storePath, { existingOnly: true });
-  if (hookResults.some((h) => h.reason === "effective hooks path contains a symlink")) warn("Hooks were not installed because the effective hooks path contains a symlink.");
+  for (const reason of new Set(hookResults.map((h) => h.reason).filter(Boolean))) warn(`Hooks were not installed because the ${reason}.`);
   await ensureGitignore(layout.root, layout.storePath);
 
   step("Rescanning and refreshing the bank...");

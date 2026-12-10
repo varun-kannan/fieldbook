@@ -98,7 +98,7 @@ export async function init(argv: string[]): Promise<number> {
   const hookResults = await hooks.install(root, layout.storePath);
   heading("Hooks");
   table(hookResults.map((h) => [h.hook, h.action === "skipped" ? c.yellow(`skipped: ${h.reason ?? `${h.path} is not a file, or ${h.hook}${hooks.ORIGINAL} already exists`}`) : c.green(h.action)]));
-  if (hookResults.some((h) => h.reason === "effective hooks path contains a symlink")) warn("Hooks were not installed because the effective hooks path contains a symlink.");
+  for (const reason of new Set(hookResults.map((h) => h.reason).filter(Boolean))) warn(`Hooks were not installed because the ${reason}.`);
   if (bin) say(c.gray(`  binary: ${bin.path} (${bin.how})`));
   else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, and do nothing if fieldbook is not there.`);
 

@@ -39,8 +39,13 @@ function scalar(v: unknown, flow = false): string {
   if (v === null || v === undefined) return "";
   if (typeof v === "boolean" || typeof v === "number") return String(v);
   const s = String(v);
-  const implicit = /^(?:[-+]?\d[\d_]*(?:\.\d[\d_]*)?(?:e[-+]?\d+)?|\.inf|\.nan|\d{4}-\d{2}-\d{2}(?:[Tt ].*)?|true|false|null|yes|no|on|off|~)$/i;
-  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(s) || /: |#| $|^ |\r|\n/.test(s) || implicit.test(s) || (flow && /[,[\]{}]/.test(s))) {
+  const candidate = s;
+  let roundTrips = false;
+  try {
+    const parsed = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML.parse(`value: ${candidate}`) as { value?: unknown };
+    roundTrips = parsed?.value === s;
+  } catch { /* quote it */ }
+  if (!roundTrips || /^[-?:,[\]{}#&*!|>'"%@`]/.test(s) || /: |#| $|^ |\r|\n|\t/.test(s) || (flow && /[,[\]{}]/.test(s))) {
     return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`;
   }
   return s;

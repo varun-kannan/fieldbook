@@ -46,7 +46,13 @@ export async function loadChecked(layout: Layout): Promise<{ cfg: Config; error:
   if (raw !== null && raw !== undefined && (typeof raw !== "object" || Array.isArray(raw))) {
     return { cfg: structuredClone(DEFAULTS), error: `${layout.storePath}/config.yml is not a mapping of settings.` };
   }
-  return { cfg: merge(structuredClone(DEFAULTS), raw), error: null };
+  const cfg = merge(structuredClone(DEFAULTS), raw);
+  for (const [name, value] of Object.entries(cfg.retention)) {
+    if (!Number.isInteger(value) || value < 1 || value > 36_500) {
+      return { cfg: structuredClone(DEFAULTS), error: `${layout.storePath}/config.yml has invalid retention.${name}; use an integer from 1 to 36500.` };
+    }
+  }
+  return { cfg, error: null };
 }
 
 function merge(base: Config, raw: unknown): Config {

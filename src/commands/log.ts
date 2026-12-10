@@ -7,6 +7,8 @@ import { requireLayout } from "../paths.ts";
 import * as entryMod from "../logs/entry.ts";
 import { currentBranch, git } from "../util/sh.ts";
 import { heading, ok, say, table, c, warn } from "../util/term.ts";
+import { withLock } from "../util/fs.ts";
+import { inline } from "../util/text.ts";
 
 export async function log(argv: string[]): Promise<number> {
   const layout = await requireLayout();
@@ -18,10 +20,16 @@ export async function log(argv: string[]): Promise<number> {
   const print = argv.includes("--print");
 
   if (wantsClose) {
-    const open = await entryMod.openTask(layout, await currentBranch());
+    const open = await withLock(layout.store, async () => {
+      const found = await entryMod.openTask(layout, await currentBranch());
+      if (!found) return null;
+      const fresh = await entryMod.read(found.path);
+      if (!fresh) return null;
+      fresh.closed = true;
+      await entryMod.write(fresh);
+      return fresh;
+    });
     if (!open) { warn("No open task on this branch."); return 1; }
-    open.closed = true;
-    await entryMod.write(open);
     ok(`Closed ${open.id}. Later commits on this branch start a new task.`);
     return 0;
   }
@@ -29,7 +37,7 @@ export async function log(argv: string[]): Promise<number> {
   if (!wantsNew && !print) {
     const open = await entryMod.openTask(layout, await currentBranch());
     if (!open) { warn("No open task on this branch. `fieldbook log --new` starts one."); return 1; }
-    say(relative(process.cwd(), open.path));
+    say(inline(relative(process.cwd(), open.path)));
     return 0;
   }
 
@@ -46,14 +54,15 @@ export async function log(argv: string[]): Promise<number> {
 
   if (print) { say(entryMod.serializeEntry(e)); return 0; }
 
-  await entryMod.write(e);
-  // Starting a task means the previous one on this branch is finished.
-  const closed = await entryMod.closeOthers(layout, branch, e.id);
+  const closed = await withLock(layout.store, async () => {
+    await entryMod.write(e);
+    return entryMod.closeOthers(layout, branch, e.id);
+  });
   heading("New task entry");
   table([
-    ["id", e.id],
-    ["file", relative(process.cwd(), e.path)],
-    ["branch", branch],
+    ["id", inline(e.id)],
+    ["file", inline(relative(process.cwd(), e.path))],
+    ["branch", inline(branch)],
     ["durable", durable ? c.green("true") : "false"],
     ...(closed ? ([["closed", `${closed} earlier task${closed === 1 ? "" : "s"} on this branch`]] as [string, string][]) : []),
   ]);

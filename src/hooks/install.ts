@@ -70,9 +70,8 @@ const real = (path: string) => realpath(path).catch(() => resolve(path));
  *  `.git`: installing hooks would then rewrite that other repository's
  *  hooks. Accepted: a `.git` directory (or link) git resolves to with no
  *  core.worktree elsewhere; a linked worktree whose gitdir file points
- *  back at this `.git`; a submodule-style git directory whose
- *  core.worktree is this work tree; and a separate git directory that is
- *  neither bare nor the `.git` folder of another work tree. A GIT_DIR in
+ *  back at this `.git`; and a submodule-style or separate git directory
+ *  whose core.worktree is this work tree. A GIT_DIR in
  *  the environment is the caller's own choice and is not second-guessed. */
 export async function gitDirReason(root: string): Promise<string | null> {
   if (process.env.GIT_DIR) return null;
@@ -100,6 +99,7 @@ export async function gitDirReason(root: string): Promise<string | null> {
   const config = join(gitDir, "config");
   const worktree = await git("config", "--file", config, "--get", "core.worktree");
   if (worktree) return (await real(resolve(gitDir, worktree))) === top ? null : FOREIGN_GITDIR_REASON;
+  if (info.isFile()) return FOREIGN_GITDIR_REASON;
   if ((await git("config", "--file", config, "--bool", "--get", "core.bare")) === "true") return FOREIGN_GITDIR_REASON;
   if (basename(gitDir) === ".git" && dirname(gitDir) !== top) return FOREIGN_GITDIR_REASON;
   return null;
@@ -244,8 +244,16 @@ function script(hook: HookName, bin: string, store: string): string {
     "else",
     "  fieldbook_bin=$(command -v fieldbook 2>/dev/null || true)",
     "  fieldbook_root=$(git rev-parse --show-toplevel 2>/dev/null || true)",
+    `  case "$fieldbook_root" in /*) fieldbook_root=$(cd "$fieldbook_root" 2>/dev/null && pwd -P || true) ;; *) fieldbook_root= ;; esac`,
+    "  fieldbook_links=0",
+    "  while [ -n \"$fieldbook_bin\" ] && [ -L \"$fieldbook_bin\" ] && [ \"$fieldbook_links\" -lt 40 ]; do",
+    "    fieldbook_link=$(readlink \"$fieldbook_bin\" 2>/dev/null || true)",
+    `    case "$fieldbook_link" in /*) fieldbook_bin="$fieldbook_link" ;; "") fieldbook_bin= ;; *) fieldbook_bin="$(dirname "$fieldbook_bin")/$fieldbook_link" ;; esac`,
+    "    fieldbook_links=$((fieldbook_links + 1))",
+    "  done",
+    `  if [ "$fieldbook_links" -ge 40 ]; then fieldbook_bin=; fi`,
     "  fieldbook_dir=",
-    `  case "$fieldbook_bin" in /*) fieldbook_dir=$(cd "$(dirname "$fieldbook_bin")" 2>/dev/null && pwd -P || true) ;; esac`,
+    `  case "$fieldbook_bin" in /*) fieldbook_dir=$(cd "$(dirname "$fieldbook_bin")" 2>/dev/null && pwd -P || true); fieldbook_bin="$fieldbook_dir/$(basename "$fieldbook_bin")" ;; esac`,
     `  case "$fieldbook_dir" in ""|"$fieldbook_root"|"$fieldbook_root"/*) ;; *) "$fieldbook_bin" hook ${hook} --store "${store}" "$@" || true ;; esac`,
     `fi`,
   ].join("\n");

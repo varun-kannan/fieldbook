@@ -18,6 +18,7 @@ import { ensureGitignore } from "../store.ts";
 import { redact } from "../redact.ts";
 import { commitExists, hasCommits } from "../util/sh.ts";
 import { heading, say, ok, warn, c, confirm, isTTY, closePrompt } from "../util/term.ts";
+import { inline } from "../util/text.ts";
 
 type Finding = { level: "error" | "warn" | "info"; msg: string; fix?: () => Promise<string> };
 
@@ -168,8 +169,8 @@ async function check(argv: string[]): Promise<number> {
     if (!hook.installed) {
       findings.push({
         level: "warn",
-        msg: `${hook.hook} is not installed at the effective hooks path ${relative(layout.root, hook.path)}.`,
-        fix: async () => { await hooks.install(layout.root, layout.storePath); return "installed Fieldbook hooks"; },
+        msg: hook.reason ? `${hook.hook} is not installed: ${hook.reason}.` : `${hook.hook} is not installed at the effective hooks path ${relative(layout.root, hook.path)}.`,
+        ...(hook.reason ? {} : { fix: async () => { await hooks.install(layout.root, layout.storePath); return "installed Fieldbook hooks"; } }),
       });
     } else if (hook.store !== layout.storePath) {
       findings.push({
@@ -271,7 +272,7 @@ async function jsonReport(
     hooks: {
       binary: await hooks.binaryPresent(),
       binary_path: binPath(),
-      hooks: hookState.map((h) => ({ hook: h.hook, path: h.path, installed: h.installed, store: h.store, current: h.installed && h.store === layout.storePath })),
+      hooks: hookState.map((h) => ({ hook: h.hook, path: h.path, installed: h.installed, store: h.store, current: h.installed && h.store === layout.storePath, ...(h.reason ? { reason: h.reason } : {}) })),
     },
     rules: { mode: sel.mode, requested: sel.requested, agents: sel.agents, targets, missing: missingTargets },
     findings: findings.map((f) => ({ level: f.level, message: f.msg, fixable: Boolean(f.fix) })),
@@ -284,9 +285,9 @@ function report(findings: Finding[]) {
   const warns = findings.filter((f) => f.level === "warn");
   const infos = findings.filter((f) => f.level === "info");
   if (!findings.length) { ok("Everything checks out."); return; }
-  for (const f of errors) say(`${c.red("✗")} ${f.msg}`);
-  for (const f of warns) say(`${c.yellow("!")} ${f.msg}`);
-  for (const f of infos) say(`${c.gray("-")} ${f.msg}`);
+  for (const f of errors) say(`${c.red("✗")} ${inline(f.msg)}`);
+  for (const f of warns) say(`${c.yellow("!")} ${inline(f.msg)}`);
+  for (const f of infos) say(`${c.gray("-")} ${inline(f.msg)}`);
   say("");
   say(c.gray(`${errors.length} errors, ${warns.length} warnings, ${infos.length} notes`));
 }

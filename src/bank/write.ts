@@ -222,7 +222,23 @@ export function featureGroups(scan: Scan): { file: string; name: string; routes:
   }
   // A file name never starts with "-", which would read as a flag to tools.
   const fileName = (name: string) => name.replace(/[^a-z0-9-]/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "root";
-  return [...groups].slice(0, 20).map(([name, routes]) => ({ file: `features/${fileName(name)}.md`, name, routes }));
+  const selected = [...groups].slice(0, 20);
+  const counts = new Map<string, number>();
+  for (const [name] of selected) counts.set(fileName(name), (counts.get(fileName(name)) ?? 0) + 1);
+  const used = new Set<string>();
+  return selected.map(([name, routes]) => {
+    const base = fileName(name);
+    let stem = base;
+    if ((counts.get(base) ?? 0) > 1) {
+      let hash = 0x811c9dc5;
+      for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 0x01000193);
+      stem = `${base}-${(hash >>> 0).toString(16).padStart(8, "0").slice(0, 6)}`;
+    }
+    const first = stem;
+    for (let suffix = 2; used.has(stem); suffix += 1) stem = `${first}-${suffix}`;
+    used.add(stem);
+    return { file: `features/${stem}.md`, name, routes };
+  });
 }
 
 const safe = (value: string) => redact(value, { entropyWarning: false }).text;

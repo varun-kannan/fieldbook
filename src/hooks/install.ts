@@ -15,7 +15,7 @@ import { assertNoLinks, atomicWrite } from "../util/fs.ts";
 export const HOOKS = ["prepare-commit-msg", "post-commit"] as const;
 export type HookName = (typeof HOOKS)[number];
 
-export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged" | "skipped"; path: string };
+export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged" | "skipped"; path: string; reason?: string };
 
 /** Where the original of a hook that cannot be wrapped is kept. */
 export const ORIGINAL = ".fieldbook-orig";
@@ -30,6 +30,20 @@ export async function hooksDir(root: string): Promise<string> {
 
 async function lstatOrNull(path: string) {
   try { return await lstat(path); } catch { return null; }
+}
+
+const LINKED_PATH_REASON = "effective hooks path contains a symlink";
+
+async function hooksPathReason(root: string, dir: string): Promise<string | null> {
+  const rel = relative(root, dir);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    await assertNoLinks(root, dir, "dir");
+    return null;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(" is a symlink.")) return LINKED_PATH_REASON;
+    throw error;
+  }
 }
 
 /** A hook's text when it is a regular file; "" for a link or anything else. */
@@ -93,8 +107,8 @@ export async function install(root: string, store = STORE, opts: { existingOnly?
   const dir = await hooksDir(root);
   // A hooks directory inside the working tree (core.hooksPath) is
   // repository content, and must not lead out of it through a link.
-  const rel = relative(root, dir);
-  if (rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) await assertNoLinks(root, dir, "dir");
+  const pathReason = await hooksPathReason(root, dir);
+  if (pathReason) return HOOKS.map((hook) => ({ hook, action: "skipped", path: join(dir, hook), reason: pathReason }));
   await mkdir(dir, { recursive: true });
   const bin = binPath();
   const out: HookResult[] = [];
@@ -151,13 +165,15 @@ export async function missing(root: string): Promise<{ hook: HookName; path: str
   return out;
 }
 
-export type HookState = { hook: HookName; path: string; installed: boolean; store: string | null };
+export type HookState = { hook: HookName; path: string; installed: boolean; store: string | null; reason?: string };
 
 /** What each hook would do on the next commit, including the store it
  *  was installed for. A block without `--store` predates the option and
  *  therefore uses the default store. */
 export async function state(root: string): Promise<HookState[]> {
   const dir = await hooksDir(root);
+  const pathReason = await hooksPathReason(root, dir);
+  if (pathReason) return HOOKS.map((hook) => ({ hook, path: join(dir, hook), installed: false, store: null, reason: pathReason }));
   const out: HookState[] = [];
   for (const hook of HOOKS) {
     const path = join(dir, hook);

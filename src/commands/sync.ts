@@ -58,7 +58,8 @@ async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   table(injected.map((r) => [r.file, r.action === "skipped" ? c.yellow(`skipped${r.note ? `: ${r.note}` : ""}`) : c.green(r.action)]));
   // Hooks that exist are pointed at this store; hooks someone removed
   // stay removed.
-  await hooks.install(layout.root, layout.storePath, { existingOnly: true });
+  const hookResults = await hooks.install(layout.root, layout.storePath, { existingOnly: true });
+  if (hookResults.some((h) => h.reason === "effective hooks path contains a symlink")) warn("Hooks were not installed because the effective hooks path contains a symlink.");
   await ensureGitignore(layout.root, layout.storePath);
 
   step("Rescanning and refreshing the bank...");

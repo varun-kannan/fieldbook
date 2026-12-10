@@ -25,3 +25,19 @@ cannot make Fieldbook unreachable.
 - Rejected appending the managed block to the existing file because an early
   exit skips it.
 - Rejected an `EXIT` trap because an existing hook can replace the trap.
+
+### ADR-002: Prove separate git directory ownership from its index
+
+**Status:** active, recorded on 2026-12-11; supersedes the separate-directory
+ownership rule in task t-dj7mrv
+
+A main git directory reached through a `.git` file may omit `core.worktree`.
+Fieldbook accepts it when Git infers the current folder as the top level and
+the paths and cached filesystem identity in its existing index match files
+inside that folder. Explicit `core.worktree` and linked-worktree back-pointers
+remain stronger proofs.
+
+- Rejected accepting a missing index. The real owner and a foreign folder with
+  a copied `.git` file are indistinguishable before an index exists.
+- Rejected letting `--yes` claim an unindexed git directory because the same
+  flag is used for unattended init in a potentially foreign folder.

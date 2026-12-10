@@ -61,8 +61,27 @@ async function moveOriginal(from: string, to: string): Promise<void> {
 
 const LINKED_PATH_REASON = "effective hooks path contains a symlink";
 const FOREIGN_GITDIR_REASON = "repository's .git points at a git directory that belongs to another work tree";
+const UNPROVEN_GITDIR_REASON = `${FOREIGN_GITDIR_REASON}; add and stage a file in this work tree, then retry`;
 
 const real = (path: string) => realpath(path).catch(() => resolve(path));
+
+async function indexBelongsTo(root: string, gitDir: string, top: string): Promise<boolean> {
+  const output = await git("-C", root, `--git-dir=${gitDir}`, "ls-files", "--debug", "-z");
+  const chunks = output.split("\0");
+  let path = chunks.shift() ?? "";
+  if (!path || chunks.length === 0) return false;
+  const metadata = /^  ctime: \d+:\d+\n  mtime: \d+:\d+\n  dev: (\d+)\tino: (\d+)\n  uid: \d+\tgid: \d+\n  size: (\d+)\tflags: \d+\n?/;
+  for (const chunk of chunks) {
+    const match = metadata.exec(chunk);
+    if (!match) return false;
+    const candidate = resolve(root, path);
+    if (!within(top, candidate)) return false;
+    const info = await stat(candidate).catch(() => null);
+    if (!info || info.dev % 2 ** 32 !== Number(match[1]) || info.ino % 2 ** 32 !== Number(match[2]) || info.size !== Number(match[3])) return false;
+    path = chunk.slice(match[0].length);
+  }
+  return path === "";
+}
 
 /** Why the git directory git uses here is not this work tree's own, or
  *  null when it is. A `.git` file can name any git directory on the disk,
@@ -71,8 +90,9 @@ const real = (path: string) => realpath(path).catch(() => resolve(path));
  *  hooks. Accepted: a `.git` directory (or link) git resolves to with no
  *  core.worktree elsewhere; a linked worktree whose gitdir file points
  *  back at this `.git`; and a submodule-style or separate git directory
- *  whose core.worktree is this work tree. A GIT_DIR in
- *  the environment is the caller's own choice and is not second-guessed. */
+ *  whose core.worktree or existing index identifies this work tree. A
+ *  GIT_DIR in the environment is the caller's own choice and is not
+ *  second-guessed. */
 export async function gitDirReason(root: string): Promise<string | null> {
   if (process.env.GIT_DIR) return null;
   const raw = await git("-C", root, "rev-parse", "--absolute-git-dir");
@@ -107,7 +127,12 @@ export async function gitDirReason(root: string): Promise<string | null> {
   const config = join(gitDir, "config");
   const worktree = await git("config", "--file", config, "--get", "core.worktree");
   if (worktree) return (await real(resolve(gitDir, worktree))) === top ? null : FOREIGN_GITDIR_REASON;
-  if (info.isFile()) return FOREIGN_GITDIR_REASON;
+  if (info.isFile()) {
+    const inferred = await git("-C", root, `--git-dir=${gitDir}`, "rev-parse", "--show-toplevel");
+    if (!inferred || (await real(inferred)) !== top) return FOREIGN_GITDIR_REASON;
+    if (!(await lstatOrNull(join(gitDir, "index")))) return UNPROVEN_GITDIR_REASON;
+    return (await indexBelongsTo(root, gitDir, top)) ? null : FOREIGN_GITDIR_REASON;
+  }
   if ((await git("config", "--file", config, "--bool", "--get", "core.bare")) === "true") return FOREIGN_GITDIR_REASON;
   if (basename(gitDir) === ".git" && dirname(gitDir) !== top) return FOREIGN_GITDIR_REASON;
   return null;

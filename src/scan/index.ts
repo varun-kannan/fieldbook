@@ -51,7 +51,7 @@ export async function walk(root: string, cfg: Config, store = STORE): Promise<st
   const ignore = cfg.scan.ignore.map((p) => new Glob(p));
   for await (const found of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
     const rel = found.split("\\").join("/");
-    if (rel.startsWith(`${store}/`) || rel.startsWith(`${STORE}/`) || isAgentContext(rel, store)) continue;
+    if (rel === ".git" || rel.startsWith(".git/") || rel.startsWith(`${store}/`) || rel.startsWith(`${STORE}/`) || isAgentContext(rel, store)) continue;
     if (ignore.some((g) => g.match(rel))) continue;
     out.push(join(root, found));
     if (out.length >= cfg.scan.max_files) break;

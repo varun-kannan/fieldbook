@@ -33,7 +33,14 @@ export async function init(argv: string[]): Promise<number> {
 
   if ((await Bun.file(layout.config).exists()) && !force) {
     say("An existing Fieldbook store was found; migrating it with sync while preserving text outside managed blocks.");
-    return sync(argv);
+    const result = await sync(argv);
+    // A teammate's clone has the store but none of its hooks; sync only
+    // refreshes hooks that are already there.
+    await hooks.installBinary();
+    const hookResults = await hooks.install(root, layout.storePath);
+    for (const reason of new Set(hookResults.map((h) => h.reason).filter(Boolean))) warn(`Hooks were not installed because the ${reason}.`);
+    for (const message of new Set(hookResults.map((h) => h.warning).filter(Boolean))) warn(message!);
+    return result;
   }
 
   const projectName = basename(root);
@@ -97,8 +104,9 @@ export async function init(argv: string[]): Promise<number> {
   const bin = await hooks.installBinary();
   const hookResults = await hooks.install(root, layout.storePath);
   heading("Hooks");
-  table(hookResults.map((h) => [h.hook, h.action === "skipped" ? c.yellow(`skipped: ${h.reason ?? `${h.path} is not a file, or ${h.hook}${hooks.ORIGINAL} already exists`}`) : c.green(h.action)]));
+  table(hookResults.map((h) => [h.hook, h.action === "skipped" ? c.yellow(`skipped: ${h.reason ?? `${h.path} is not a file, or ${hooks.ORIGINALS}/${h.hook} already exists`}`) : c.green(h.action)]));
   for (const reason of new Set(hookResults.map((h) => h.reason).filter(Boolean))) warn(`Hooks were not installed because the ${reason}.`);
+  for (const message of new Set(hookResults.map((h) => h.warning).filter(Boolean))) warn(message!);
   if (bin) say(c.gray(`  binary: ${bin.path} (${bin.how})`));
   else warn(`Could not install a binary at ${binPath()}. Hooks will fall back to PATH, and do nothing if fieldbook is not there.`);
 

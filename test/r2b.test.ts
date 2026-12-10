@@ -89,7 +89,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const dir of [...temps, home]) await rm(dir, { recursive: true, force: true }).catch(() => {});
-});
+}, SLOW);
 
 /** The shape the previous release wrote around a non-shell hook. */
 function legacyWrap(original: string, block: string): string {
@@ -119,11 +119,11 @@ describe("R2b legacy hooks", () => {
 
     const synced = await fb(repo, ["sync"]);
     expect(synced.code).toBe(0);
-    expect(await read(`${hook}.fieldbook-orig`)).toBe(original);
-    expect((await stat(`${hook}.fieldbook-orig`)).mode & 0o111).not.toBe(0);
+    expect(await read(join(repo, ".git", "hooks", "fieldbook-orig", "post-commit"))).toBe(original);
+    expect((await stat(join(repo, ".git", "hooks", "fieldbook-orig", "post-commit"))).mode & 0o111).not.toBe(0);
     const wrapper = await read(hook);
     expect(wrapper.startsWith("#!/bin/sh\n")).toBe(true);
-    expect(wrapper).toContain("post-commit.fieldbook-orig");
+    expect(wrapper).toContain("fieldbook-orig/post-commit");
     expect(wrapper).not.toContain("(\n");
 
     await Bun.write(join(repo, "a.ts"), "export const a = 2\n");
@@ -420,7 +420,7 @@ describe("R2b doctor", () => {
     const late = await entries.read(path);
     late!.durable = true;
     await entries.write(late!);
-    await apply(layout, selected, new Map([["t-old1", "digest"]]));
+    await apply(layout, selected, new Map([[path, "digest"]]));
     expect((await entries.read(path))?.durable).toBe(true);
   });
 

@@ -1,5 +1,7 @@
 import { chmod, lstat, mkdir, open, readFile, rename, rm, utimes } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, sep, win32 } from "node:path";
+import { utf8 } from "./text.ts";
+import { gitOk } from "./sh.ts";
 
 export function atomicTempPath(path: string, id: string = crypto.randomUUID(), pid = process.pid): string {
   const style = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") ? win32 : posix;
@@ -42,7 +44,7 @@ export async function readInRepo(root: string, path: string, maxBytes = 1_000_00
   try {
     const info = await lstat(path);
     if (!info.isFile() || info.nlink > 1 || info.size > maxBytes) return null;
-    return await Bun.file(path).text();
+    return utf8(await Bun.file(path).arrayBuffer());
   } catch { return null; }
 }
 
@@ -81,14 +83,16 @@ async function regularMode(path: string): Promise<number | undefined> {
 /** The lock and its reclaim marker, relative to the store. */
 export const LOCK_FILES = [".write.lock", ".write.lock.reclaim"] as const;
 
-/** Lock paths holding anything but a regular file. This code only ever
- *  creates regular files there, so a link or directory arrived with the
- *  repository (a teammate committed it, a pull brought it) and nothing
- *  holds it. */
+/** Lock paths holding anything but an untracked regular file. This code
+ *  only ever creates untracked regular files there, so a link, a
+ *  directory or a file git tracks arrived with the repository (a
+ *  teammate committed it, a pull brought it) and nothing holds it. */
 export async function foreignLocks(store: string): Promise<string[]> {
   const found: string[] = [];
   for (const name of LOCK_FILES) {
-    try { if (!(await lstat(join(store, name))).isFile()) found.push(join(store, name)); } catch { /* absent */ }
+    let info;
+    try { info = await lstat(join(store, name)); } catch { continue; }
+    if (!info.isFile() || (await gitOk("-C", store, "ls-files", "--error-unmatch", "--", name))) found.push(join(store, name));
   }
   return found;
 }
@@ -144,15 +148,15 @@ const reclaimStaleAfterMs = 30_000;
 
 /** Whether a lock token names a running process. A token this code did
  *  not write (a file shipped in a repository, say) has no owner. Null
- *  means the token is still being written. */
+ *  means the token is still being written. EPERM means the pid belongs
+ *  to another user (pid 1, say): a fieldbook run by this user cannot be
+ *  that process, so the lock is not held by one of ours. */
 function ownerAlive(token: string): boolean | null {
   if (!token) return null;
   const pid = Number(/^(\d+):/.exec(token)?.[1]);
   // kill(0 or a negative pid) addresses a process group, never one owner.
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
+  try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 function isStale(snap: { token: string; mtimeMs: number }): boolean {

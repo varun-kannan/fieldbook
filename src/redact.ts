@@ -21,20 +21,34 @@ export const PATTERNS: Pattern[] = [
   { name: "google-key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { name: "stripe-key", re: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
-  { name: "private-key", re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [^-]*-----/g },
+  { name: "private-key", re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END [^-]*-----/g },
   { name: "connection-string", re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|rediss):\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "basic-auth-url", re: /\bhttps?:\/\/[^\s:@/]+:[^\s:@/]+@[^\s"'`]+/gi },
   { name: "npm-token", re: /\bnpm_[A-Za-z0-9]{36}\b/g },
-  { name: "npmrc-token", re: /((?:\/\/[^\s=]+\/)?\:_authToken\s*=\s*)[^\s#]{8,}/gi },
+  { name: "npmrc-token", re: /(:_authToken\s*=\s*)[^\s#]{8,}/gi },
   { name: "docker-auth", re: /(\"auth\"\s*:\s*\")[A-Za-z0-9+/=]{12,}(\")/gi },
   { name: "generic-secret", re: /\b(api[_-]?key|client[_-]?secret|access[_-]?token|password)\b\s*[=:]\s*["']?([A-Za-z0-9_+\/-]{20,}={0,2})["']?/gi },
   { name: "bearer-token", re: /\bBearer\s+[A-Za-z0-9._~+\/-]{16,}={0,2}\b/gi },
   { name: "authorization", re: /\b(Authorization)\s*[=:]\s*['"]?([^\s'"#,}]{12,})['"]?/gi },
-  { name: "pem-certificate-key", re: /-----BEGIN ENCRYPTED PRIVATE KEY-----[\s\S]*?-----END ENCRYPTED PRIVATE KEY-----/g },
-  { name: "env-assignment", re: /\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|APIKEY|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)\s*[=:]\s*['"]?([^\s'"#,}]{8,})['"]?/g },
+  { name: "pem-certificate-key", re: /-----BEGIN ENCRYPTED PRIVATE KEY-----(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ENCRYPTED PRIVATE KEY-----/g },
+  { name: "env-assignment", re: /\b([A-Z0-9_]+)\s*[=:]\s*['"]?([^\s'"#,}]{8,})['"]?/g },
 ];
 
 export type RedactResult = { text: string; hits: string[]; suspicious: string[] };
+
+const SECRET_NAME = /SECRET|PASSWORD|PASSWD|TOKEN|APIKEY|API_KEY|PRIVATE_KEY|ACCESS_KEY/;
+
+// A keyed pattern matches whatever follows `Password:` or `TOKEN=`, and
+// hand-written notes say things like "Password: hashed-with-argon2id".
+// A value counts as prose when it is one plain word, or a run of words
+// joined by - or _ where each word is letters with at most a short digit
+// run inside (argon2id, 15). A UUID or hex segment is not a word.
+const WORD = /^(?:[A-Za-z]+[0-9]{0,3}[A-Za-z]*|[0-9]{1,4})$/;
+function proseValue(value: string, singleWordIsProse: boolean): boolean {
+  if (singleWordIsProse && /^[A-Za-z]+$/.test(value)) return true;
+  const words = value.split(/[-_]/);
+  return words.length >= 3 && words.every((word) => WORD.test(word));
+}
 
 export function redact(input: string, opts: { entropyWarning?: boolean } = {}): RedactResult {
   let text = input;
@@ -42,6 +56,12 @@ export function redact(input: string, opts: { entropyWarning?: boolean } = {}): 
 
   for (const { name, re } of PATTERNS) {
     text = text.replace(re, (match, ...groups) => {
+      if (name === "env-assignment" && !SECRET_NAME.test(String(groups[0]))) return match;
+      if (["env-assignment", "authorization", "generic-secret"].includes(name) && proseValue(String(groups[1] ?? ""), name !== "authorization")) return match;
+      if (["basic-auth-url", "connection-string"].includes(name)) {
+        const password = /:\/\/[^\s:@/]+:([^\s:@/]+)@/.exec(match)?.[1] ?? "";
+        if (!/[0-9]/.test(password)) return match;
+      }
       hits.push(name);
       // For keyed assignments keep the key so the entry still reads.
       if (name === "env-assignment" || name === "authorization" || name === "generic-secret") {

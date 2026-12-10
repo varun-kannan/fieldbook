@@ -304,7 +304,7 @@ describe("prune safety", () => {
       await Bun.write(layout.digest, "blocks digest directory creation");
       const e = { ...entries.blank("t-abc234"), path: join(layout.hot, "entry.md"), title: "keep me" };
       await entries.write(e);
-      await expect(applyPrune(layout, [e], new Map([[e.id, "digest"]]) as never)).rejects.toThrow();
+      await expect(applyPrune(layout, [e], new Map([[e.path, "digest"]]) as never)).rejects.toThrow();
       expect(await Bun.file(e.path).exists()).toBe(true);
     } finally { await rm(root, { recursive: true, force: true }); }
   });

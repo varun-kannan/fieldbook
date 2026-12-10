@@ -28,6 +28,7 @@
 import { join, posix } from "node:path";
 import { lstat } from "node:fs/promises";
 import type { Layout } from "./paths.ts";
+import { git } from "./util/sh.ts";
 import type { Scan } from "./scan/index.ts";
 import { featureGroups, renderSections } from "./bank/write.ts";
 import { EMPTY as NO_HISTORY } from "./git/mine.ts";
@@ -107,8 +108,17 @@ export function sectionSources(scan: Scan): Record<string, SectionRecord> {
 
 const hashOf = (bytes: ArrayBuffer | string) => Bun.hash(bytes).toString(16);
 
-async function hashFile(root: string, rel: string): Promise<string> {
-  try { return hashOf(await Bun.file(join(root, rel)).arrayBuffer()); } catch { return "missing"; }
+/** A scanned file's hash. A file over 4 MB (a dataset, model weights) is
+ *  identified by size and mtime instead of being read whole. */
+export async function hashFile(root: string, rel: string): Promise<string> {
+  try {
+    const file = Bun.file(join(root, rel));
+    if (file.size > 4_000_000) {
+      const info = await lstat(join(root, rel));
+      return hashOf(`${info.size}:${info.mtimeMs}`);
+    }
+    return hashOf(await file.arrayBuffer());
+  } catch { return "missing"; }
 }
 
 /** A cited file outside the scan is read only if it is a regular file, so
@@ -166,6 +176,8 @@ const isRecord = (x: unknown): x is Record<string, unknown> => x !== null && typ
  *  than the one build() writes. The file is in the repository, so it can
  *  hold anything. */
 export async function read(layout: Layout): Promise<Sidecar | null> {
+  const tracked = await git("-C", layout.root, "ls-files", "--error-unmatch", "--", layout.sources).catch(() => "");
+  if (tracked) return null;
   let value: unknown;
   try { value = await Bun.file(layout.sources).json(); } catch { return null; }
   if (!isRecord(value) || !isRecord(value.sections) || !isRecord(value.files) || typeof value.tree !== "string") return null;

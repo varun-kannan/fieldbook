@@ -60,6 +60,7 @@ async function syncLocked(argv: string[], layout: Layout): Promise<number> {
   // stay removed.
   const hookResults = await hooks.install(layout.root, layout.storePath, { existingOnly: true });
   for (const reason of new Set(hookResults.map((h) => h.reason).filter(Boolean))) warn(`Hooks were not installed because the ${reason}.`);
+  for (const message of new Set(hookResults.map((h) => h.warning).filter(Boolean))) warn(message!);
   await ensureGitignore(layout.root, layout.storePath);
 
   step("Rescanning and refreshing the bank...");

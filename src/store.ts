@@ -28,6 +28,7 @@ import * as hooks from "./hooks/install.ts";
 import * as blocks from "./util/blocks.ts";
 import { assertNoLinks, atomicWrite, readInRepo } from "./util/fs.ts";
 import { warn } from "./util/term.ts";
+import { utf8 } from "./util/text.ts";
 
 const MARKER = ".migrating.json";
 type Marker = { from: string; to: string; inventory: Record<string, string> };
@@ -333,7 +334,8 @@ export async function ensureGitignore(root: string, store: string): Promise<void
     return;
   }
   const f = Bun.file(path);
-  const existing = (await f.exists()) ? await f.text() : "";
+  const existing = (await f.exists()) ? (f.size <= 1_000_000 ? utf8(await f.arrayBuffer()) : null) : "";
+  if (existing === null) { warn("Not updating .gitignore: it is larger than 1 MB or is not valid UTF-8."); return; }
   const lines = existing.split(/\r?\n/);
   const want = [`${store}/index.json`, `${store}/.state.json`, `${store}/sources.json`];
   const missing = want.filter((line) => !lines.includes(line));
@@ -342,5 +344,5 @@ export async function ensureGitignore(root: string, store: string): Promise<void
     "# fieldbook: generated, derivable from the markdown, rebuilt on demand.",
     "# Committing it would conflict on every merge.",
   ];
-  await atomicWrite(path, `${existing.replace(/\s*$/, "")}\n\n${[...header, ...missing].join("\n")}\n`.replace(/^\n+/, ""), root);
+  await atomicWrite(path, `${existing.trimEnd()}\n\n${[...header, ...missing].join("\n")}\n`.replace(/^\n+/, ""), root);
 }

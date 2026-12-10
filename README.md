@@ -164,13 +164,15 @@ the work tree or git common directory, so a global hooks path is reported and
 left unchanged. An existing shell hook is wrapped: its
 body runs in a subshell, fieldbook runs after it, and the hook exits with
 the original status. Any other existing hook (Python, Node, a binary, or
-a symlink) is moved aside to `<hook>.fieldbook-orig`, untouched, and a
-new shell hook calls it with the same arguments before running
-fieldbook. `fieldbook uninstall` moves it back exactly as it was, and
+a symlink) is moved aside to `fieldbook-orig/<hook>` in the hooks
+directory, untouched and under its own name (a script that dispatches on
+its file name still works), and a new shell hook calls it with the same
+arguments before running fieldbook. An original that an earlier release
+left at `<hook>.fieldbook-orig` moves there on the next install. `fieldbook uninstall` moves it back exactly as it was, and
 keeps a wrapped hook executable. An earlier release wrapped non-shell
 hooks in shell syntax too, which breaks them; `doctor` reports such a
 hook, and `init`, `sync` or `doctor --fix` restore the original as
-`<hook>.fieldbook-orig` and call it, while `uninstall` puts the original
+`fieldbook-orig/<hook>` and call it, while `uninstall` puts the original
 back in place.
 
 When a non-default store is requested and a `.fieldbook/` store already

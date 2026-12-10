@@ -131,7 +131,7 @@ export async function write(e: Entry): Promise<void> {
 
 export async function read(path: string): Promise<Entry | null> {
   const f = Bun.file(path);
-  if (!(await f.exists())) return null;
+  if (!(await f.exists()) || f.size > 1_000_000) return null;
   return toEntry(path, await f.text());
 }
 
@@ -201,12 +201,15 @@ export async function hotOlderThan(layout: Layout, cutoff: number): Promise<Entr
 export async function openTask(layout: Layout, branch: string): Promise<Entry | null> {
   const future = Date.now() + 864e5;
   const open = (await newestHot(layout, 200)).filter((e) => !e.closed && (!Number.isFinite(Date.parse(e.date)) || Date.parse(e.date) <= future));
-  const mine = open.filter((e) => e.branch === branch);
-  const unbranched = [];
-  for (const entry of open.filter((e) => !e.branch)) {
-    const tracked = await git("-C", layout.root, "ls-files", "--error-unmatch", "--", relative(layout.root, entry.path));
-    if (!tracked) unbranched.push(entry);
-  }
+  const paths = open.map((entry) => relative(layout.root, entry.path));
+  // Untracked or locally modified entries are this clone's own; a
+  // committed entry came with the repository and may name any branch.
+  // One ls-files call covers every open entry.
+  const local = new Set(paths.length ? (await git("--literal-pathspecs", "-C", layout.root, "ls-files", "-z", "--others", "--modified", "--", ...paths)).split("\0").filter(Boolean) : []);
+  const user = await git("-C", layout.root, "config", "user.name");
+  const eligible = (entry: Entry) => local.has(relative(layout.root, entry.path)) || Boolean(user && entry.author === user);
+  const mine = branch !== "HEAD" ? open.filter((e) => e.branch === branch && eligible(e)) : [];
+  const unbranched = open.filter((e) => !e.branch && local.has(relative(layout.root, e.path)));
   const pool = mine.length ? mine : unbranched;
   return pool.sort((a, b) => a.date.localeCompare(b.date)).at(-1) ?? null;
 }

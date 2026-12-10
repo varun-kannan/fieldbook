@@ -35,6 +35,9 @@ export const FILES = [
   "11-product-context.md", "12-progress.md", "13-errors.md",
 ] as const;
 
+/** Bank outputs fieldbook owns whole, rewritten without a managed block. */
+export const WHOLE_FILES = ["flow.mmd", "er.mmd", "request-flow.mmd", "packages.mmd"] as const;
+
 const TODO = "<!-- TODO:enrich -->";
 const gen = (name: string) => blocks.markers(`generated:${name}`, "html");
 
@@ -86,9 +89,14 @@ export async function writeBank(
     }
   };
   const whole = async (file: string, content: string) => {
-    if (await keep(file)) return;
-    await atomicWrite(join(layout.bank, file), content);
-    written.push(join(layout.bank, file));
+    const path = join(layout.bank, file);
+    try {
+      if (await keep(file)) return;
+      await atomicWrite(path, content);
+      written.push(path);
+    } catch (error) {
+      warn(`${inline(path)}: ${inline(error instanceof Error ? error.message : String(error))}`);
+    }
   };
 
   const r = await renderSections(layout, scan, mined, projectName);
@@ -117,7 +125,7 @@ export async function writeBank(
   }
   written.push(join(layout.bank, "05-glossary.md"), join(layout.bank, "06-gotchas.md"));
 
-  for (const file of ["flow.mmd", "er.mmd", "request-flow.mmd", "packages.mmd"]) if (r[file]) await whole(file, r[file]!.content);
+  for (const file of WHOLE_FILES) if (r[file]) await whole(file, r[file]!.content);
   await w("memory-index.md", "memory-index", await memoryIndex(layout, opts.rulesMode ?? "full"), scaffoldOf("Memory index", "Load detailed files only when the task needs them."));
   return written;
 }

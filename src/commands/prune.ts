@@ -43,6 +43,13 @@ async function pruneSelected(argv: string[], layout: Layout): Promise<number> {
 
   const cutoff = Date.now() - days * 864e5;
   const all = await entryMod.listHot(layout);
+  const ids = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const entry of all) {
+    if (ids.has(entry.id)) duplicates.add(entry.id);
+    ids.add(entry.id);
+  }
+  if (duplicates.size) { fail(`Duplicate task ids: ${[...duplicates].join(", ")}. Prune will not change entries until each id is unique.`); return 1; }
   const includeDirty = argv.includes("--include-dirty");
   const dirty = new Set<string>();
   if (!includeDirty) for (const entry of all) {
@@ -91,21 +98,21 @@ async function pruneSelected(argv: string[], layout: Layout): Promise<number> {
   }
 
   const results = new Map<string, Outcome>();
-  for (const e of routine) results.set(e.id, "digest");
-  for (const e of durable) if (!reviewable.includes(e)) results.set(e.id, "digest");
+  for (const e of routine) results.set(e.path, "digest");
+  for (const e of durable) if (!reviewable.includes(e)) results.set(e.path, "digest");
 
   if (reviewable.length && !autoOnly) {
     if (!isTTY()) {
       warn(`${reviewable.length} durable ${reviewable.length === 1 ? "entry needs" : "entries need"} a human decision and this is not an interactive terminal.`);
       warn("They stay hot. Run `fieldbook prune` from a terminal, or `--auto` to retire only the routine ones.");
-      for (const e of reviewable) results.set(e.id, "keep");
+      for (const e of reviewable) results.set(e.path, "keep");
     } else {
       say("");
       say(c.gray(`${reviewable.length} flagged ${reviewable.length === 1 ? "entry" : "entries"} to review. Everything else is already handled.`));
-      for (const e of reviewable) results.set(e.id, await review(e));
+      for (const e of reviewable) results.set(e.path, await review(e));
     }
   } else {
-    for (const e of reviewable) results.set(e.id, "keep");
+    for (const e of reviewable) results.set(e.path, "keep");
   }
 
   const applied = await withLock(layout.store, async () => {
@@ -165,7 +172,7 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
 
   const changed = new Set<string>();
   for (const e of expiring) {
-    const outcome = results.get(e.id) ?? "keep";
+    const outcome = results.get(e.path) ?? "keep";
     const fresh = await entryMod.read(e.path);
     if (!fresh) continue;
     // Flagged durable (or given an unreadable flag) since it was
@@ -207,7 +214,7 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
   // Delete only after every digest write succeeds. A full disk or failed
   // write must leave the source entries available for a safe retry.
   for (const e of expiring) {
-    const outcome = results.get(e.id) ?? "keep";
+    const outcome = results.get(e.path) ?? "keep";
     if ((outcome === "digest" || outcome === "promote") && !changed.has(e.path)) await unlink(e.path);
   }
 

@@ -33,16 +33,16 @@ const LANG_BY_EXT: Record<string, string> = {
 };
 
 const RE: Record<string, RegExp[]> = {
-  Python: [/^\s*import\s+([A-Za-z_][\w.]*)/gm, /^\s*from\s+(\.*[A-Za-z_][\w.]*|\.+)\s+import\s/gm],
-  Go: [/^\s*import\s+"([^"]+)"/gm, /^\s+(?:[\w.]+\s+)?"([^"]+)"\s*$/gm],
-  Rust: [/^\s*(?:pub\s+)?use\s+([A-Za-z_][\w:]*)/gm, /^\s*(?:pub\s+)?mod\s+([A-Za-z_]\w*)\s*;/gm],
-  Ruby: [/^\s*require(?:_relative)?\s+['"]([^'"]+)['"]/gm],
-  Java: [/^\s*import\s+(?:static\s+)?([\w.]+)\s*;/gm],
-  Kotlin: [/^\s*import\s+([\w.]+)/gm],
-  PHP: [/^\s*(?:use|require(?:_once)?|include(?:_once)?)\s+['"]?([\w\\/.]+)/gm],
-  Elixir: [/^\s*(?:import|alias|use)\s+([A-Z][\w.]*)/gm],
-  Swift: [/^\s*import\s+(\w+)/gm],
-  "C#": [/^\s*using\s+(?:static\s+)?([\w.]+)\s*;/gm],
+  Python: [/^[ \t]*import[ \t]+([A-Za-z_][\w.]*)/gm, /^[ \t]*from[ \t]+(\.*[A-Za-z_][\w.]*|\.+)[ \t]+import[ \t]/gm],
+  Go: [/^[ \t]*import[ \t]+"([^"\n]+)"/gm, /^[ \t]+(?:[\w.]+[ \t]+)?"([^"\n]+)"[ \t]*$/gm],
+  Rust: [/^[ \t]*(?:pub[ \t]+)?use[ \t]+([A-Za-z_][\w:]*)/gm, /^[ \t]*(?:pub[ \t]+)?mod[ \t]+([A-Za-z_]\w*)[ \t]*;/gm],
+  Ruby: [/^[ \t]*require(?:_relative)?[ \t]+['"]([^'"\n]+)['"]/gm],
+  Java: [/^[ \t]*import[ \t]+(?:static[ \t]+)?([\w.]+)[ \t]*;/gm],
+  Kotlin: [/^[ \t]*import[ \t]+([\w.]+)/gm],
+  PHP: [/^[ \t]*(?:use|require(?:_once)?|include(?:_once)?)[ \t]+['"]?([\w\\/.]+)/gm],
+  Elixir: [/^[ \t]*(?:import|alias|use)[ \t]+([A-Z][\w.]*)/gm],
+  Swift: [/^[ \t]*import[ \t]+(\w+)/gm],
+  "C#": [/^[ \t]*using[ \t]+(?:static[ \t]+)?([\w.]+)[ \t]*;/gm],
 };
 
 const ENV_RE = [

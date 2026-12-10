@@ -88,17 +88,30 @@ async function promoteLocked(layout: Layout, e: Entry): Promise<{ adr: string; p
 
 /** Pull one `## Heading` section out of an entry body.
  *
- *  The leading `(?:^|\n)` matters: without it the pattern only ever
- *  matches a heading at the very start of the body, so every section
- *  except the first silently reads as empty. */
+ *  A heading matches on any line, not only at the start of the body:
+ *  matching only the start makes every section except the first read
+ *  as empty. */
 export function section(body: string, heading: string): string {
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(?:^|\\n)##\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=\\n##\\s|$)`, "i");
-  const raw = (re.exec(body)?.[1] ?? "")
-    // Template prompts are multi-line HTML comments. Filtering line by
-    // line leaves the tail of one behind, which then ends up quoted in a
-    // permanent decision record.
-    .replace(/<!--[\s\S]*?-->/g, "");
+  const lines = body.split("\n");
+  const wanted = heading.trim().toLowerCase();
+  const isHeading = (line: string) => /^##[ \t]/.test(line);
+  const start = lines.findIndex((line) => isHeading(line) && line.slice(2).trim().toLowerCase() === wanted);
+  if (start < 0) return "";
+  const end = lines.findIndex((line, index) => index > start && isHeading(line));
+  const text = lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
+  // Template prompts are multi-line HTML comments. Filtering line by line
+  // leaves the tail of one behind, which then ends up quoted in a
+  // permanent decision record. indexOf keeps this linear on bodies made
+  // of thousands of unclosed openers.
+  let raw = "";
+  for (let at = 0; ;) {
+    const begin = text.indexOf("<!--", at);
+    if (begin < 0) { raw += text.slice(at); break; }
+    raw += text.slice(at, begin);
+    const close = text.indexOf("-->", begin + 4);
+    if (close < 0) break;
+    at = close + 3;
+  }
   return raw
     .split("\n")
     .filter((l) => !/^\s*_.*_\s*$/.test(l))

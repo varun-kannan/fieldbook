@@ -31,3 +31,11 @@ export function cell(value: string): string {
 export function label(value: string): string {
   return inline(value).replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;");
 }
+
+/** Bytes as UTF-8 text, or null when they are not valid UTF-8. A file in
+ *  another encoding (Latin-1, UTF-16) decoded leniently and written back
+ *  would have every non-ASCII character replaced. A byte-order mark is
+ *  kept, so a rewrite leaves it where it was. */
+export function utf8(bytes: Uint8Array | ArrayBuffer): string | null {
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
+}

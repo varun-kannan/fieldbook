@@ -3,7 +3,7 @@
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
 import { relative, join } from "node:path";
-import { readdir, rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { requireLayout, binPath, findRoot, storeLayout, layoutFor, validateStore, requestedStore, type Layout } from "../paths.ts";
 import { loadChecked } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
@@ -13,12 +13,12 @@ import * as hooks from "../hooks/install.ts";
 import * as indexer from "../indexer.ts";
 import * as blocks from "../util/blocks.ts";
 import * as fm from "../util/fm.ts";
-import { FILES } from "../bank/write.ts";
+import { FILES, WHOLE_FILES } from "../bank/write.ts";
 import * as scan from "../scan/index.ts";
 import * as sources from "../sources.ts";
 import { ensureGitignore } from "../store.ts";
 import { redact } from "../redact.ts";
-import { commitExists, hasCommits, historyIncomplete } from "../util/sh.ts";
+import { commitExists, git, hasCommits, historyIncomplete } from "../util/sh.ts";
 import { foreignLocks, readInRepo, withLock } from "../util/fs.ts";
 import { heading, say, ok, warn, c, confirm, isTTY, closePrompt } from "../util/term.ts";
 import { inline } from "../util/text.ts";
@@ -110,7 +110,7 @@ async function check(argv: string[]): Promise<number> {
   for (const path of await foreignLocks(layout.store)) {
     const rel = relative(layout.root, path);
     findings.push({
-      level: "warn", msg: `${rel} is not a regular file, so no fieldbook process holds it; it probably arrived with a commit. Remove it and stop committing it.`,
+      level: "warn", msg: `${rel} is not a regular file or is tracked by git, so no fieldbook process holds it; it probably arrived with a commit. Remove it and stop committing it.`,
       fix: async () => { await rm(path, { recursive: true, force: true }); return `removed ${rel}`; },
     });
   }
@@ -120,8 +120,14 @@ async function check(argv: string[]): Promise<number> {
   if (sel.ignored.length) findings.push({ level: "warn", msg: `config.yml names unknown rules target${sel.ignored.length === 1 ? "" : "s"} ${sel.ignored.join(", ")}, which ${sel.ignored.length === 1 ? "is" : "are"} ignored.` });
 
   // --- bank ------------------------------------------------------
+  for (const f of WHOLE_FILES) {
+    const info = await lstat(join(layout.bank, f)).catch(() => null);
+    if (info && !info.isFile()) findings.push({ level: "error", msg: `${f} is not a regular file (a directory or link probably arrived with a commit), so sync cannot write that bank output. Remove it and run \`fieldbook sync\`.` });
+  }
   for (const f of FILES) {
     const p = join(layout.bank, f);
+    const info = await lstat(p).catch(() => null);
+    if (info?.isDirectory()) { findings.push({ level: "error", msg: `${f} is a directory, so sync cannot write that bank output. Remove it and run \`fieldbook sync\`.` }); continue; }
     if (!(await Bun.file(p).exists())) { findings.push({ level: "error", msg: `Missing bank file ${f}. Run \`fieldbook sync\`.` }); continue; }
     const text = await Bun.file(p).text();
     blockProblems(f, text);
@@ -142,6 +148,9 @@ async function check(argv: string[]): Promise<number> {
     }
   } catch { /* absent hot directory has no entries */ }
   const entries = await entryMod.listHot(layout);
+  const byId = new Map<string, string[]>();
+  for (const entry of entries) (byId.get(entry.id) ?? (byId.set(entry.id, []), byId.get(entry.id)!)).push(relative(layout.root, entry.path));
+  for (const [id, paths] of byId) if (paths.length > 1) findings.push({ level: "error", msg: `Duplicate task id ${id} appears in ${paths.join(", ")}. Prune will not run until each entry has a unique id.` });
   const hasHistory = await hasCommits();
   const incomplete = await historyIncomplete(layout.root);
   let orphans = 0;
@@ -186,6 +195,10 @@ async function check(argv: string[]): Promise<number> {
 
   const open = entries.filter((e) => e.commits.length === 0);
   if (open.length > 3) findings.push({ level: "warn", msg: `${open.length} entries have no commits attached. Entries written but never committed against.` });
+
+  if (await git("-C", layout.root, "ls-files", "--error-unmatch", "--", layout.sources)) {
+    findings.push({ level: "error", msg: `${layout.storePath}/sources.json is tracked by git and is ignored because repository sidecars are untrusted. Remove it from the index.` });
+  }
 
   // --- enrichment queue ------------------------------------------
   const queue = await pendingMod.read(layout);
@@ -237,7 +250,7 @@ async function check(argv: string[]): Promise<number> {
   for (const hook of hookState) {
     if (hook.problem === "legacy") {
       findings.push({
-        level: "error", msg: `${hook.hook} is a non-shell hook that an earlier fieldbook wrapped in shell syntax, so it fails on every commit. The repair restores the original as ${hook.hook}${hooks.ORIGINAL} and calls it.`,
+        level: "error", msg: `${hook.hook} is a non-shell hook that an earlier fieldbook wrapped in shell syntax, so it fails on every commit. The repair restores the original as ${hooks.ORIGINALS}/${hook.hook} and calls it.`,
         fix: async () => { await hooks.install(layout.root, layout.storePath); return `restored the original ${hook.hook}`; },
       });
       continue;

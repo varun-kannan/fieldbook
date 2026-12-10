@@ -11,7 +11,7 @@
 import { join, dirname } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
 import * as blocks from "../util/blocks.ts";
-import { assertNoLinks, atomicWrite } from "../util/fs.ts";
+import { assertNoLinks, atomicWrite, readInRepo } from "../util/fs.ts";
 import { STORE } from "../paths.ts";
 
 export type Target = {
@@ -200,7 +200,8 @@ async function writeManaged(root: string, path: string, name: string, comment: "
   await mkdir(dirname(path), { recursive: true });
   const f = Bun.file(path);
   const had = await f.exists();
-  const existing = had ? await f.text() : header;
+  const existing = had ? await readInRepo(root, path) : header;
+  if (existing === null) return { action: "skipped", note: `${path} is larger than 1 MB, hard-linked, or not valid UTF-8, so it was left unchanged` };
   const m = blocks.markers(name, comment);
   let next: string;
   // A broken block is the owner's to fix; the other files still update.

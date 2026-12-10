@@ -8,7 +8,7 @@
  *  returns quietly. A hook that blocks a commit is a hook that gets
  *  deleted, and a deleted hook records nothing at all. */
 import { isAbsolute, join } from "node:path";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { assertHookTree, findRoot, layoutFor, requestedStore, validateStore, STORE, type Layout } from "../paths.ts";
 import { load } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
@@ -85,15 +85,40 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
   const f = Bun.file(msgFile);
   if (!(await f.exists())) return;
   const msg = await f.text();
-  if (taskFromMessage(msg)) return;
+  const configured = await git("config", "core.commentChar");
+  const comment = configured.length === 1 ? configured : "#";
+  if (taskFromMessage(splitMessage(msg, comment).head)) return;
 
   const branch = await currentBranch();
   const open = await entryMod.openTask(ctx.layout, branch);
   if (!open || !entryMod.TASK_ID.test(open.id)) return;
 
-  const trimmed = msg.replace(/\s+$/, "");
-  const sep = /\n\n[A-Za-z-]+:\s/.test(trimmed) || /\n[A-Za-z-]+:\s[^\n]*$/.test(trimmed) ? "\n" : "\n\n";
-  await atomicWrite(msgFile, `${trimmed}${sep}${TRAILER}: ${open.id}\n`);
+  await atomicWrite(msgFile, withTrailer(msg, `${TRAILER}: ${open.id}`, comment));
+}
+
+/** A commit message split into what git keeps and what it strips: the
+ *  scissors line `git commit -v` adds (and everything below it, the
+ *  diff), and the comment block that ends the template. Lines git
+ *  strips are not the end of the message, so a trailer appended after
+ *  them is cut away with the diff. */
+export function splitMessage(msg: string, comment = "#"): { head: string; tail: string } {
+  const marker = `${comment} ------------------------ >8 ------------------------`;
+  const scissors = msg.startsWith(marker) ? 0 : msg.indexOf(`\n${marker}`) + 1;
+  let at = scissors > 0 || msg.startsWith(marker) ? scissors : msg.length;
+  for (;;) {
+    const lineStart = at < 2 ? -1 : msg.lastIndexOf("\n", at - 2);
+    const line = msg.slice(lineStart + 1, at);
+    if (at === 0 || !(line.trim() === "" || line.startsWith(comment))) break;
+    at = lineStart + 1;
+  }
+  return { head: msg.slice(0, at), tail: msg.slice(at) };
+}
+
+export function withTrailer(msg: string, trailer: string, comment = "#"): string {
+  const { head: raw, tail } = splitMessage(msg, comment);
+  const head = raw.trimEnd();
+  const sep = /\n\n[A-Za-z-]+:\s/.test(head) || /\n[A-Za-z-]+:\s[^\n]*$/.test(head) ? "\n" : "\n\n";
+  return `${head}${sep}${trailer}\n${tail}`;
 }
 
 /** post-commit: attach the commit to its entry, or write a skeleton.
@@ -104,6 +129,16 @@ export async function postCommit(): Promise<void> {
   const ctx = await resolve();
   if (!ctx) return;
   const { layout } = ctx;
+  // A rebase or an amend replays commits already recorded: recording
+  // them again would count their diff twice.
+  const reflog = await git("reflog", "-1", "--format=%gs");
+  if (reflog.startsWith("rebase") || reflog.startsWith("commit (amend)")) return;
+  for (const name of ["rebase-merge", "rebase-apply"]) {
+    const path = await git("-C", layout.root, "rev-parse", "--git-path", name);
+    if (path) {
+      try { await lstat(isAbsolute(path) ? path : join(layout.root, path)); return; } catch { /* no replay state */ }
+    }
+  }
   const sha = await git("rev-parse", "HEAD");
   const branch = await currentBranch();
   try {
@@ -171,9 +206,9 @@ async function postCommitLocked(layout: Layout, ref: string, branch: string): Pr
     const e = await entryMod.byId(layout, taskId);
     // Recording the same commit again (a rerun, a replayed queue) would
     // count its diff twice.
-    if (e?.commits.includes(info.sha.slice(0, 7))) return;
+    if (e?.commits.some((sha) => sha.length >= 7 && info.sha.startsWith(sha))) return;
     if (e) {
-      e.commits = [...new Set([...e.commits, info.sha.slice(0, 7)])];
+      e.commits = [...new Set([...e.commits, info.sha])];
       e.files = [...new Set([...e.files, ...info.files])].slice(0, 60);
       e.diff_stat = { added: e.diff_stat.added + info.added, removed: e.diff_stat.removed + info.removed };
       if (!e.title) e.title = inline(safeCommitText(info.subject, cfg.redaction.enabled));
@@ -181,8 +216,13 @@ async function postCommitLocked(layout: Layout, ref: string, branch: string): Pr
       if (!e.branch) e.branch = branch;
       if (cfg.redaction.enabled) {
         const r = redact(e.body, { entropyWarning: false });
-        e.body = r.text;
-        if (r.hits.length) note(`redacted ${r.hits.join(", ")} from ${e.id}`);
+        if (r.hits.length) {
+          const gitPath = await git("-C", layout.root, "rev-parse", "--git-path", "fieldbook-redactions");
+          const backup = join(isAbsolute(gitPath) ? gitPath : join(layout.root, gitPath), `${Date.now()}-${e.id}.md`);
+          await atomicWrite(backup, entryMod.serializeEntry(e));
+          e.body = r.text;
+          note(`redacted ${r.hits.join(", ")} from ${e.id}; original saved at ${backup}`);
+        }
       }
       e.enriched = isEnriched(e.body);
       await entryMod.write(e);
@@ -231,7 +271,7 @@ async function writeSkeleton(
     branch,
     author: info.author,
     date: info.date || new Date().toISOString(),
-    commits: [info.sha.slice(0, 7)],
+    commits: [info.sha],
     files: info.files.slice(0, 60),
     diff_stat: { added: info.added, removed: info.removed },
     origin: "inferred",
@@ -257,10 +297,10 @@ async function maybeNag(layout: Layout, hotDays: number, everyDays: number): Pro
 
     const cutoff = Date.now() - hotDays * 864e5;
     const expiring = await entryMod.hotOlderThan(layout, cutoff);
-    if (!expiring.length) return;
-
-    const durable = expiring.filter((e) => e.durable).length;
-    note(`${expiring.length} entries past ${hotDays} days${durable ? `, ${durable} flagged durable` : ""}. Run \`fieldbook prune\`.`);
+    if (expiring.length) {
+      const durable = expiring.filter((e) => e.durable).length;
+      note(`${expiring.length} entries past ${hotDays} days${durable ? `, ${durable} flagged durable` : ""}. Run \`fieldbook prune\`.`);
+    }
     await atomicWrite(layout.state, JSON.stringify({ ...state, lastNag: new Date().toISOString() }, null, 2));
   } catch { /* never fatal */ }
 }

@@ -37,7 +37,14 @@ export async function hasCommits(): Promise<boolean> {
 export async function commitExists(sha: string): Promise<boolean> {
   if (!/^[0-9a-f]{4,40}$/i.test(sha)) return false;
   const r = await $`git cat-file -e ${`${sha}^{commit}`}`.env({ ...process.env, GIT_NO_LAZY_FETCH: "1" }).quiet().nothrow();
-  return r.exitCode === 0;
+  if (r.exitCode === 0) return true;
+  if (sha.length === 40) return false;
+  const candidates = (await git("rev-parse", `--disambiguate=${sha}`)).split("\n").filter(Boolean);
+  for (const candidate of candidates) {
+    const check = await $`git cat-file -e ${`${candidate}^{commit}`}`.env({ ...process.env, GIT_NO_LAZY_FETCH: "1" }).quiet().nothrow();
+    if (check.exitCode === 0) return true;
+  }
+  return false;
 }
 
 /** Whether this clone may lack commits that exist elsewhere, so a commit

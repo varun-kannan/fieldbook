@@ -328,7 +328,7 @@ describe("A3-6 and A3-7: existing hooks survive install and uninstall", () => {
     await symlink("../../scripts/post-commit", hook);
     expect((await fb(repo, ["init", "--yes"])).code).toBe(0);
     expect(await read(join(repo, "scripts", "post-commit"))).toBe(script);
-    expect(await readlink(`${hook}.fieldbook-orig`)).toBe("../../scripts/post-commit");
+    expect(await readlink(join(repo, ".git", "hooks", "fieldbook-orig", "post-commit"))).toBe("../../../scripts/post-commit");
     await Bun.write(join(repo, "src", "ln.js"), "export const ln = 1\n");
     await git(repo, "add", "src/ln.js");
     await git(repo, "commit", "-qm", "feat: ln");

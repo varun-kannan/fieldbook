@@ -23,12 +23,15 @@ import { git } from "../util/sh.ts";
 
 type Outcome = "keep" | "promote" | "digest" | "drop";
 
+/** The store lock is taken only for the writes. Holding it across the
+ *  review would queue every commit made while a person reads, and apply()
+ *  reads each entry again under the lock anyway. */
 export async function prune(argv: string[]): Promise<number> {
   const layout = await requireLayout();
-  return withLock(layout.store, () => pruneLocked(argv, layout));
+  return pruneSelected(argv, layout);
 }
 
-async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
+async function pruneSelected(argv: string[], layout: Layout): Promise<number> {
   const { cfg, error } = await loadChecked(layout);
   // Pruning deletes logs. With the retention settings unreadable, the
   // 30-day default could delete logs the user chose to keep for longer.
@@ -105,8 +108,11 @@ async function pruneLocked(argv: string[], layout: Layout): Promise<number> {
     for (const e of reviewable) results.set(e.id, "keep");
   }
 
-  const applied = await apply(layout, expiring, results);
-  await indexer.save(layout, await indexer.build(layout));
+  const applied = await withLock(layout.store, async () => {
+    const done = await apply(layout, expiring, results);
+    await indexer.save(layout, await indexer.build(layout));
+    return done;
+  });
 
   heading("Done");
   table([
@@ -157,10 +163,14 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
   const digestFiles: string[] = [];
   let dropped = 0, kept = 0, digestedCount = 0;
 
+  const changed = new Set<string>();
   for (const e of expiring) {
     const outcome = results.get(e.id) ?? "keep";
     const fresh = await entryMod.read(e.path);
     if (!fresh) continue;
+    // Flagged durable (or given an unreadable flag) since it was
+    // selected: that decision was made without the person who flagged it.
+    if (outcome !== "keep" && (fresh.durable !== e.durable || fresh.durableRaw !== undefined)) { changed.add(e.path); continue; }
 
     if (outcome === "keep") {
       // Resetting the date is what "resets the clock" means. The entry
@@ -198,7 +208,7 @@ export async function apply(layout: Layout, expiring: Entry[], results: Map<stri
   // write must leave the source entries available for a safe retry.
   for (const e of expiring) {
     const outcome = results.get(e.id) ?? "keep";
-    if (outcome === "digest" || outcome === "promote") await unlink(e.path);
+    if ((outcome === "digest" || outcome === "promote") && !changed.has(e.path)) await unlink(e.path);
   }
 
   return { promoted, digested: digestedCount, dropped, kept, digestFiles };

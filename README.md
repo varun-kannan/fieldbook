@@ -167,7 +167,11 @@ the original status. Any other existing hook (Python, Node, a binary, or
 a symlink) is moved aside to `<hook>.fieldbook-orig`, untouched, and a
 new shell hook calls it with the same arguments before running
 fieldbook. `fieldbook uninstall` moves it back exactly as it was, and
-keeps a wrapped hook executable.
+keeps a wrapped hook executable. An earlier release wrapped non-shell
+hooks in shell syntax too, which breaks them; `doctor` reports such a
+hook, and `init`, `sync` or `doctor --fix` restore the original as
+`<hook>.fieldbook-orig` and call it, while `uninstall` puts the original
+back in place.
 
 When a non-default store is requested and a `.fieldbook/` store already
 exists, `init` and `sync` move it and print one line saying what moved.
@@ -218,7 +222,19 @@ A rules file, or a folder on the way to it, that is a symlink is skipped
 with a note rather than written through, and the same holds for
 `.gitignore`. Fieldbook never reads or writes through a link inside the
 repository: a symlinked manifest, `tsconfig.json` or workspace
-`package.json` is ignored by the scanner.
+`package.json` is ignored by the scanner, and so is a hard-linked file,
+whose other name may be outside the repository. Dependency names are kept
+only when they are valid npm, PyPI, Go module or gem names, and
+`tsconfig.json` notes only repeat compiler option values TypeScript
+defines. A malformed managed block (a missing END, END before BEGIN, or a
+duplicate marker) leaves that file untouched; `sync` carries on with the
+others and `doctor` names the file and the problem.
+
+Every command prints repository text (file and folder names, ids,
+frontmatter, author names) through one printer that shows terminal
+control, format and bidi characters as `\uXXXX` escapes, so a file name
+cannot set the window title, write the clipboard or clear the screen.
+In `--json` output the same escapes decode back to the original text.
 
 The rules block imports `<store>/bank/00-overview.md`, names the store
 path for the bank and logs, and points agents at
@@ -314,6 +330,13 @@ the diff stat, and runs redaction. Neither hook can fail a commit. A hook
 that blocks a commit is a hook that gets deleted, and a deleted hook
 records nothing at all.
 
+The hooks check only the parts of the store they read and write
+(`config.yml`, `.state.json`, `logs/` and the entries in `logs/hot/`), so
+a link elsewhere in the store does not stop recording. A link or folder at
+the lock path, which can arrive with a pull, is removed without being
+followed. Any other problem stops recording with one line on stderr, and
+the commit goes ahead.
+
 `post-commit` waits at most one second for the store lock. If another
 fieldbook command holds it, the commit is queued in the git directory
 (`git rev-parse --git-path fieldbook-queue`, never committed) and
@@ -377,7 +400,13 @@ updates. A lock left by a process that has died is reclaimed at once,
 and any lock older than two minutes is treated as stale; a lock path that
 is a directory or another non-file is cleared rather than waited on.
 Commands other than the hook wait up to ten seconds for the lock and then
-fail with a message. Frontmatter serializes every string as an explicit YAML string, so
+fail with a message. `doctor` reports a lock path that is not a regular
+file. `prune` takes the lock only for its writes, not while you review
+entries, and like the repairs `doctor` offers, it reads each entry again
+under the lock and changes only what it decided; an entry flagged durable
+after prune selected it is left as it is. In a shallow or partial clone,
+or one with grafts, `doctor` reports commits it cannot find but never
+unlinks them, since they may only be unfetched. Frontmatter serializes every string as an explicit YAML string, so
 commit ids such as `89646e6`, dates, versions and numeric branch names cannot
 be reinterpreted as numbers or timestamps. `sync` repairs the old short-SHA
 failure only when the corrupted value maps to a real commit in that repository.

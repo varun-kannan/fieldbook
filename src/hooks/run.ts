@@ -9,14 +9,14 @@
  *  deleted, and a deleted hook records nothing at all. */
 import { isAbsolute, join } from "node:path";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { storeLayout, findRoot, STORE, type Layout } from "../paths.ts";
+import { assertHookTree, findRoot, layoutFor, requestedStore, validateStore, STORE, type Layout } from "../paths.ts";
 import { load } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
 import { currentBranch, commitInfo, git } from "../util/sh.ts";
 import { redact } from "../redact.ts";
 import { isEnriched } from "../logs/digest.ts";
-import { c } from "../util/term.ts";
-import { atomicWrite, LockTimeout, withLock } from "../util/fs.ts";
+import { note } from "../util/term.ts";
+import { atomicWrite, clearForeignLocks, LockTimeout, withLock } from "../util/fs.ts";
 import { inline } from "../util/text.ts";
 
 const TRAILER = "Fieldbook-Task";
@@ -44,11 +44,25 @@ export function safeCommitText(value: string, enabled = true): string {
   return enabled ? redact(value, { entropyWarning: false }).text : value;
 }
 
-async function resolve(): Promise<{ layout: Layout } | null> {
+/** The store for a hook, or null with at most one stderr line saying
+ *  why commits are not being recorded. A link at the lock path arrives
+ *  with a pull as easily as any other file; it is removed (never
+ *  followed) before the store is checked, or every later commit would
+ *  go unrecorded without a word. */
+async function resolve(opts: { quiet?: boolean } = {}): Promise<{ layout: Layout } | null> {
   const root = await findRoot();
   if (!root) return null;
   let layout: Layout;
-  try { layout = await storeLayout(root); } catch { return null; }
+  try {
+    layout = layoutFor(root, await validateStore(root, requestedStore()));
+    await clearForeignLocks(layout.store);
+    await assertHookTree(layout);
+  } catch (error) {
+    // Both hooks run on every commit; only post-commit speaks, so the
+    // reason appears once.
+    if (!opts.quiet) note(`not recording this commit: ${inline(error instanceof Error ? error.message : String(error))}`);
+    return null;
+  }
   if (!(await Bun.file(layout.config).exists())) return null;
   return { layout };
 }
@@ -65,7 +79,7 @@ export async function prepareCommitMsg(argv: string[]): Promise<void> {
   if (!msgFile) return;
   if (source === "merge" || source === "squash") return;
 
-  const ctx = await resolve();
+  const ctx = await resolve({ quiet: true });
   if (!ctx) return;
 
   const f = Bun.file(msgFile);
@@ -231,11 +245,6 @@ async function writeSkeleton(
   note(`no task entry for this commit; wrote skeleton ${id} (fieldbook pending)`);
 }
 
-function note(msg: string) {
-  // stderr, one line, never fatal.
-  console.error(`${c.gray("fieldbook:")} ${msg}`);
-}
-
 /** Prune reminders are capped. A hook that nags on every commit is a
  *  hook people delete. */
 type State = { lastNag?: string };
@@ -247,7 +256,7 @@ async function maybeNag(layout: Layout, hotDays: number, everyDays: number): Pro
     if (Date.now() - last < everyDays * 864e5) return;
 
     const cutoff = Date.now() - hotDays * 864e5;
-    const expiring = (await entryMod.listHot(layout)).filter((e) => Date.parse(e.date || "") < cutoff);
+    const expiring = await entryMod.hotOlderThan(layout, cutoff);
     if (!expiring.length) return;
 
     const durable = expiring.filter((e) => e.durable).length;

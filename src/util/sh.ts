@@ -2,6 +2,8 @@
  *  returns an empty result rather than throwing, because nothing here is
  *  ever allowed to break a commit. */
 import { $ } from "bun";
+import { readdir } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 
 $.throws(false);
 
@@ -29,9 +31,30 @@ export async function hasCommits(): Promise<boolean> {
   return gitOk("rev-parse", "--verify", "HEAD");
 }
 
+/** Whether a commit is here. In a partial clone a missing object would
+ *  otherwise be fetched from the promisor remote: a network round-trip
+ *  per entry, decided by ids in committed files. */
 export async function commitExists(sha: string): Promise<boolean> {
   if (!/^[0-9a-f]{4,40}$/i.test(sha)) return false;
-  return gitOk("cat-file", "-e", `${sha}^{commit}`);
+  const r = await $`git cat-file -e ${`${sha}^{commit}`}`.env({ ...process.env, GIT_NO_LAZY_FETCH: "1" }).quiet().nothrow();
+  return r.exitCode === 0;
+}
+
+/** Whether this clone may lack commits that exist elsewhere, so a commit
+ *  id it cannot find proves nothing: a shallow clone, a partial clone
+ *  (by config, or by the .promisor files git leaves beside its packs),
+ *  or grafts that cut history short. */
+export async function historyIncomplete(root: string): Promise<boolean> {
+  if ((await git("-C", root, "rev-parse", "--is-shallow-repository")) === "true") return true;
+  if (await git("-C", root, "config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$")) return true;
+  const gitPath = async (name: string) => {
+    const path = await git("-C", root, "rev-parse", "--git-path", name);
+    return path && !isAbsolute(path) ? join(root, path) : path;
+  };
+  const packs = await gitPath("objects/pack");
+  if (packs && (await readdir(packs).catch(() => [] as string[])).some((name) => name.endsWith(".promisor"))) return true;
+  const grafts = await gitPath("info/grafts");
+  return Boolean(grafts) && (await Bun.file(grafts).exists());
 }
 
 export type FileStat = { path: string; added: number; removed: number };

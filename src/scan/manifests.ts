@@ -26,6 +26,19 @@ async function readJSON(root: string, name: string): Promise<Record<string, unkn
 const readText = (root: string, name: string) => readInRepo(root, join(root, name));
 const isFile = (root: string, name: string) => isRepoFile(root, join(root, name));
 
+// Dependency names end up in the bank as facts. A manifest key can be any
+// string, including a sentence addressed to an agent, so only names each
+// registry would accept are kept.
+const NAME = {
+  npm: /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/,
+  // PEP 508: letters, digits, ".", "_", "-", starting and ending alphanumeric.
+  python: /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/,
+  // Go module paths: slash-separated elements of letters, digits and "._~-".
+  go: /^[A-Za-z0-9][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9._~-]+)*$/,
+  ruby: /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+} as const;
+const valid = (kind: keyof typeof NAME) => (d: Dep) => d.name.length <= 214 && NAME[kind].test(d.name);
+
 const depsFrom = (o: unknown, dev: boolean): Dep[] =>
   o && typeof o === "object"
     ? Object.entries(o as Record<string, string>).map(([name, version]) => ({ name, version: String(version), dev }))
@@ -64,9 +77,9 @@ export function pythonProject(text: string): PythonProject {
   return {
     table,
     name: table ? stringOf(doc, ...path, "name") : undefined,
+    deps: deps.filter(valid("python")),
     description: table ? stringOf(doc, ...path, "description") : undefined,
     requiresPython: stringOf(doc, "project", "requires-python") ?? stringOf(doc, "tool", "poetry", "dependencies", "python"),
-    deps,
     scripts: table ? strings(tableOf(doc, ...path, "scripts")) : {},
   };
 }
@@ -82,7 +95,7 @@ export async function detect(root: string): Promise<Stack[]> {
       manifest: "package.json",
       name: typeof pkg.name === "string" ? pkg.name : undefined,
       runtimeVersion: engines.bun ?? engines.node,
-      deps: [...depsFrom(pkg.dependencies, false), ...depsFrom(pkg.devDependencies, true)],
+      deps: [...depsFrom(pkg.dependencies, false), ...depsFrom(pkg.devDependencies, true)].filter(valid("npm")),
       scripts: (pkg.scripts ?? {}) as Record<string, string>,
     });
   }
@@ -96,7 +109,7 @@ export async function detect(root: string): Promise<Stack[]> {
     const ver = /^go\s+(\S+)/m.exec(gomod)?.[1];
     const deps: Dep[] = [];
     for (const m of gomod.matchAll(/^\s+(\S+)\s+(v\S+)/gm)) deps.push({ name: m[1] ?? "", version: m[2] ?? "", dev: false });
-    out.push({ ecosystem: "go", manifest: "go.mod", name: mod, runtimeVersion: ver, deps, scripts: {} });
+    out.push({ ecosystem: "go", manifest: "go.mod", name: mod, runtimeVersion: ver, deps: deps.filter(valid("go")), scripts: {} });
   }
 
   const cargo = await readText(root, "Cargo.toml");
@@ -120,8 +133,14 @@ export async function detect(root: string): Promise<Stack[]> {
   } else {
     const reqs = await readText(root, "requirements.txt");
     if (reqs) {
+      // Only a name followed by nothing, a version specifier, extras or
+      // an environment marker is a requirement; options (-r, -e), URLs and
+      // prose are not.
       const deps = reqs.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
-        .map((l) => { const m = /^([A-Za-z0-9_.-]+)(.*)$/.exec(l); return { name: m?.[1] ?? l, version: (m?.[2] ?? "").trim() || "*", dev: false }; });
+        .map((l) => /^([A-Za-z0-9_.-]+)\s*((?:\[[^\]]*\])?\s*(?:[<>=!~;].*)?)$/.exec(l))
+        .filter((m) => m !== null)
+        .map((m) => ({ name: m[1]!, version: m[2]!.trim() || "*", dev: false }))
+        .filter(valid("python"));
       out.push({ ecosystem: "python", manifest: "requirements.txt", deps, scripts: {} });
     }
   }
@@ -130,7 +149,7 @@ export async function detect(root: string): Promise<Stack[]> {
   if (gemfile) {
     const deps: Dep[] = [];
     for (const m of gemfile.matchAll(/^\s*gem\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?/gm)) deps.push({ name: m[1] ?? "", version: m[2] ?? "*", dev: false });
-    out.push({ ecosystem: "ruby", manifest: "Gemfile", deps, scripts: {} });
+    out.push({ ecosystem: "ruby", manifest: "Gemfile", deps: deps.filter(valid("ruby")), scripts: {} });
   }
 
   for (const [file, eco] of [["pom.xml", "java (maven)"], ["build.gradle", "java (gradle)"], ["build.gradle.kts", "kotlin (gradle)"], ["composer.json", "php"], ["mix.exs", "elixir"], ["pubspec.yaml", "dart"]] as const) {

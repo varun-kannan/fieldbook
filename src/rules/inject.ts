@@ -202,7 +202,11 @@ async function writeManaged(root: string, path: string, name: string, comment: "
   const had = await f.exists();
   const existing = had ? await f.text() : header;
   const m = blocks.markers(name, comment);
-  const next = blocks.upsert(existing, m, content);
+  let next: string;
+  // A broken block is the owner's to fix; the other files still update.
+  try { next = blocks.upsert(existing, m, content); } catch (error) {
+    return { action: "skipped", note: (error as Error).message };
+  }
   if (had && next === existing) return { action: "unchanged" };
   await atomicWrite(path, next, root);
   return { action: had ? "updated" : "created" };

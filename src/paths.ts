@@ -1,9 +1,10 @@
 /** Where everything lives. */
-import { join, posix, win32, isAbsolute } from "node:path";
+import { join, posix, sep, win32, isAbsolute } from "node:path";
 import { lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { repoRoot } from "./util/sh.ts";
 import { die } from "./util/term.ts";
+import { LOCK_FILES } from "./util/fs.ts";
 
 export const STORE = ".fieldbook";
 
@@ -119,12 +120,43 @@ export async function assertStoreTree(store: string, storePath: string): Promise
     }
     for (const item of items) {
       const at = `${rel}/${item.name}`;
+      // withLock never follows the lock paths and removes anything there
+      // that is not a regular file; doctor reports them.
+      if (dir === store && (LOCK_FILES as readonly string[]).includes(item.name)) continue;
       if (item.isSymbolicLink()) throw new Error(`The store contains a symlink at ${at}. fieldbook will not read or write through it; replace it with a real file or directory.`);
       if (item.isDirectory()) await visit(join(dir, item.name), at);
       else if (!item.isFile()) throw new Error(`The store contains ${at}, which is not a regular file or directory. Remove it and run again.`);
     }
   };
   await visit(store, storePath);
+}
+
+/** The narrow check the commit hooks make: only the paths they read or
+ *  write (config, state, logs/, logs/hot/ and the entries directly in
+ *  it). A link elsewhere in the store, say in bank/, is for sync and
+ *  doctor to refuse; walking the whole tree on every commit would cost
+ *  time in a store with thousands of logs. */
+export async function assertHookTree(layout: Layout): Promise<void> {
+  const checks: [string, "dir" | "file"][] = [
+    [layout.store, "dir"], [layout.logs, "dir"], [layout.hot, "dir"], [layout.config, "file"], [layout.state, "file"],
+  ];
+  for (const [path, kind] of checks) {
+    let info;
+    try { info = await lstat(path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const at = `${layout.storePath}${path.slice(layout.store.length).split(sep).join("/")}`;
+    if (info.isSymbolicLink()) throw new Error(`The store contains a symlink at ${at}. fieldbook will not read or write through it; replace it with a real ${kind === "dir" ? "directory" : "file"}.`);
+    if (kind === "dir" ? !info.isDirectory() : !info.isFile()) throw new Error(`The store contains ${at}, which is not a ${kind === "dir" ? "directory" : "regular file"}.`);
+  }
+  let items;
+  try { items = await readdir(layout.hot, { withFileTypes: true }); } catch { return; }
+  for (const item of items) {
+    const at = `${layout.storePath}/logs/hot/${item.name}`;
+    if (item.isSymbolicLink()) throw new Error(`The store contains a symlink at ${at}. fieldbook will not read or write through it; replace it with a real file.`);
+    if (!item.isFile() && !item.isDirectory()) throw new Error(`The store contains ${at}, which is not a regular file or directory. Remove it and run again.`);
+  }
 }
 
 /** The layout for the requested store, validated, its contents included. */

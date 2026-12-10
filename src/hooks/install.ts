@@ -15,7 +15,7 @@ import { assertNoLinks, atomicWrite } from "../util/fs.ts";
 export const HOOKS = ["prepare-commit-msg", "post-commit"] as const;
 export type HookName = (typeof HOOKS)[number];
 
-export type HookResult = { hook: HookName; action: "created" | "wrapped" | "updated" | "unchanged" | "skipped"; path: string; reason?: string };
+export type HookResult = { hook: HookName; action: "created" | "wrapped" | "repaired" | "updated" | "unchanged" | "skipped"; path: string; reason?: string };
 
 /** Where the original of a hook that cannot be wrapped is kept. */
 export const ORIGINAL = ".fieldbook-orig";
@@ -83,6 +83,33 @@ export function isShellHook(text: string): boolean {
   return SHELLS.has(program);
 }
 
+// The previous release wrapped every existing hook in an sh subshell,
+// whatever its shebang. A Python or Node hook wrapped that way fails to
+// parse on every commit. This is that exact shape, with or without the
+// managed block (an uninstall by that release removed only the block).
+const LEGACY = /^(#![^\n]*)\n\(\n([\s\S]*)\n\)\nfieldbook_status=\$\?\n([\s\S]*?)\n*exit "\$fieldbook_status"\n*$/;
+
+/** The original text of a non-shell hook the previous release wrapped,
+ *  or null when the hook is not in that shape. The release trimmed
+ *  trailing whitespace from the body, so one newline is restored. */
+export function legacyOriginal(text: string): string | null {
+  if (isShellHook(text)) return null;
+  const m = LEGACY.exec(text);
+  if (!m) return null;
+  const rest = m[3]!.trim();
+  if (rest && !/^# BEGIN fieldbook:hook:[a-z-]+\n[\s\S]*\n# END fieldbook:hook:[a-z-]+$/.test(rest)) return null;
+  return `${m[1]}\n${m[2]}\n`;
+}
+
+/** Why a hook cannot work as it stands: a legacy wrap fieldbook can undo,
+ *  or some other non-shell hook carrying an sh block, which only a person
+ *  can sort out. */
+export function hookProblem(text: string): "legacy" | "non-shell" | null {
+  if (legacyOriginal(text) !== null) return "legacy";
+  if (!isShellHook(text) && /^# BEGIN fieldbook:hook:/m.test(text)) return "non-shell";
+  return null;
+}
+
 /** A hook that runs the moved-aside original with the same arguments and
  *  stdin, then fieldbook, and exits with the original's status. Git never
  *  runs a hook that is not executable, so neither does this. */
@@ -140,7 +167,21 @@ export async function install(root: string, store = STORE, opts: { existingOnly?
     const had = info !== null;
     const existing = await hookText(path);
     const m = blocks.markers(`hook:${hook}`, "hash");
-    if (opts.existingOnly && !blocks.has(existing, m)) continue;
+    const legacy = legacyOriginal(existing);
+    if (opts.existingOnly && !(legacy !== null && existing.includes(m.begin)) && !blocks.has(existing, m)) continue;
+
+    if (legacy !== null && info) {
+      // Undo the broken wrap, then install the way a non-shell hook is
+      // installed now: the original moves aside, unchanged, and is called.
+      const original = `${path}${ORIGINAL}`;
+      if (await lstatOrNull(original)) { out.push({ hook, action: "skipped", path, reason: `${hook}${ORIGINAL} already exists next to a hook the previous release wrapped; restore the original by hand` }); continue; }
+      await atomicWrite(original, legacy);
+      await chmod(original, info.mode & 0o7777);
+      await atomicWrite(path, callOriginal(hook, blocks.upsert("", m, script(hook, bin, store)).trim()));
+      await chmod(path, 0o755);
+      out.push({ hook, action: "repaired", path });
+      continue;
+    }
 
     let next: string;
     if (blocks.has(existing, m)) {
@@ -186,7 +227,7 @@ export async function missing(root: string): Promise<{ hook: HookName; path: str
   return out;
 }
 
-export type HookState = { hook: HookName; path: string; installed: boolean; store: string | null; reason?: string };
+export type HookState = { hook: HookName; path: string; installed: boolean; store: string | null; reason?: string; problem?: "legacy" | "non-shell" };
 
 /** What each hook would do on the next commit, including the store it
  *  was installed for. A block without `--store` predates the option and
@@ -198,9 +239,11 @@ export async function state(root: string): Promise<HookState[]> {
   const out: HookState[] = [];
   for (const hook of HOOKS) {
     const path = join(dir, hook);
-    const block = blocks.read(await hookText(path), blocks.markers(`hook:${hook}`, "hash"));
-    if (block === null) { out.push({ hook, path, installed: false, store: null }); continue; }
-    out.push({ hook, path, installed: true, store: /--store "([^"]+)"/.exec(block)?.[1] ?? STORE });
+    const text = await hookText(path);
+    const problem = hookProblem(text);
+    const block = blocks.read(text, blocks.markers(`hook:${hook}`, "hash"));
+    if (block === null) { out.push({ hook, path, installed: false, store: null, ...(problem ? { problem } : {}) }); continue; }
+    out.push({ hook, path, installed: true, store: /--store "([^"]+)"/.exec(block)?.[1] ?? STORE, ...(problem ? { problem } : {}) });
   }
   return out;
 }
@@ -212,11 +255,13 @@ export async function uninstall(root: string): Promise<string[]> {
     const path = join(dir, hook);
     const text = await hookText(path);
     const m = blocks.markers(`hook:${hook}`, "hash");
-    if (!blocks.has(text, m)) continue;
+    const legacy = legacyOriginal(text);
+    if (legacy === null && !blocks.has(text, m)) continue;
     const original = `${path}${ORIGINAL}`;
     // A hook that only calls a moved-aside original gets the original back,
     // exactly as it was: same bytes, same mode, still a link if it was one.
     if (text.includes(`${hook}${ORIGINAL}`) && (await lstatOrNull(original))) await rename(original, path);
+    else if (legacy !== null) await atomicWrite(path, legacy);
     else await atomicWrite(path, blocks.remove(text, m));
     removed.push(path);
   }

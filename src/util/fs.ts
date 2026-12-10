@@ -33,13 +33,17 @@ export async function assertNoLinks(root: string, path: string, leaf: "file" | "
 }
 
 /** A repository file's text, or null when it is missing, reached through
- *  a link, not a regular file, or larger than `maxBytes`. For scanned
- *  inputs, where any of those simply means there is nothing to read. */
+ *  a link, not a regular file, larger than `maxBytes`, or hard-linked
+ *  (its other name may be outside the repository, and scanned text can
+ *  land in committed output). For scanned inputs, where any of those
+ *  simply means there is nothing to read. */
 export async function readInRepo(root: string, path: string, maxBytes = 1_000_000): Promise<string | null> {
   try { await assertNoLinks(root, path); } catch { return null; }
-  const f = Bun.file(path);
-  if (!(await f.exists()) || f.size > maxBytes) return null;
-  try { return await f.text(); } catch { return null; }
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.nlink > 1 || info.size > maxBytes) return null;
+    return await Bun.file(path).text();
+  } catch { return null; }
 }
 
 /** Whether a regular file sits at `path`, reached without a link. */
@@ -72,6 +76,29 @@ async function regularMode(path: string): Promise<number | undefined> {
     const info = await lstat(path);
     return info.isFile() ? info.mode & 0o7777 : undefined;
   } catch { return undefined; }
+}
+
+/** The lock and its reclaim marker, relative to the store. */
+export const LOCK_FILES = [".write.lock", ".write.lock.reclaim"] as const;
+
+/** Lock paths holding anything but a regular file. This code only ever
+ *  creates regular files there, so a link or directory arrived with the
+ *  repository (a teammate committed it, a pull brought it) and nothing
+ *  holds it. */
+export async function foreignLocks(store: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of LOCK_FILES) {
+    try { if (!(await lstat(join(store, name))).isFile()) found.push(join(store, name)); } catch { /* absent */ }
+  }
+  return found;
+}
+
+/** Remove foreign lock paths without following them: rm on a link
+ *  removes the link itself. */
+export async function clearForeignLocks(store: string): Promise<string[]> {
+  const found = await foreignLocks(store);
+  for (const path of found) await rm(path, { recursive: true, force: true });
+  return found;
 }
 
 /** Thrown when the lock is still held at the deadline. */

@@ -159,10 +159,33 @@ async function newestHot(layout: Layout, limit: number): Promise<Entry[]> {
   return entries.filter((entry): entry is Entry => entry !== null);
 }
 
+/** Entries written by fieldbook are named after their id, so the file
+ *  named for it is tried first: the post-commit hook calls this on every
+ *  commit, and parsing thousands of hot logs there costs seconds. A
+ *  hand-named file is still found by the full scan. */
 export async function byId(layout: Layout, id: string): Promise<Entry | null> {
   const want = id.startsWith("t-") ? id : `t-${id}`;
+  const paths = await listDir(layout.hot);
+  for (const p of paths.filter((path) => path.endsWith(`-${want}.md`))) {
+    const e = await read(p);
+    if (e?.id === want) return e;
+  }
   for (const e of await listHot(layout)) if (e.id === want) return e;
   return null;
+}
+
+/** Hot entries that may be older than `cutoff`. A name that starts with
+ *  a date later than the cutoff (fieldbook names files by creation day)
+ *  is skipped unparsed; any other name is read and judged by its date. */
+export async function hotOlderThan(layout: Layout, cutoff: number): Promise<Entry[]> {
+  const out: Entry[] = [];
+  for (const p of await listDir(layout.hot)) {
+    const day = /^(\d{4}-\d{2}-\d{2})-/.exec(p.slice(layout.hot.length + 1))?.[1];
+    if (day && Date.parse(`${day}T00:00:00Z`) - 864e5 > cutoff) continue;
+    const e = await read(p);
+    if (e && Date.parse(e.date || "") < cutoff) out.push(e);
+  }
+  return out;
 }
 
 /** The task a commit should attach itself to: the newest entry on this

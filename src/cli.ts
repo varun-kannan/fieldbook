@@ -11,7 +11,7 @@ import { doctor, JSON_SCHEMA } from "./commands/doctor.ts";
 import { prepareCommitMsg, postCommit } from "./hooks/run.ts";
 import { uninstall } from "./hooks/install.ts";
 import { findRoot, flagValue, requestedStore, stripGlobalFlags, validateStore, STORE } from "./paths.ts";
-import { c, say, closePrompt, warn } from "./util/term.ts";
+import { c, say, closePrompt, warn, fail } from "./util/term.ts";
 
 const VERSION = "0.1.0";
 
@@ -128,7 +128,7 @@ let code = 0;
 try {
   code = await main(process.argv.slice(2));
 } catch (err) {
-  console.error(`${c.red("✗")} ${err instanceof Error ? err.message : String(err)}`);
+  fail(err instanceof Error ? err.message : String(err));
   if (process.env.FIELDBOOK_DEBUG) console.error(err);
   code = 1;
 } finally {

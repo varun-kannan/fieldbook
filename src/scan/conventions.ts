@@ -60,8 +60,11 @@ async function notesFor(tool: string, root: string, path: string): Promise<strin
       const co = (json.compilerOptions ?? {}) as Record<string, unknown>;
       if (co.strict === true) notes.push("strict mode is on");
       if (co.noUncheckedIndexedAccess === true) notes.push("noUncheckedIndexedAccess is on, so indexing yields `T | undefined`");
-      if (typeof co.target === "string") notes.push(`target ${co.target}`);
-      if (typeof co.moduleResolution === "string") notes.push(`module resolution ${co.moduleResolution}`);
+      // Only compiler option values TypeScript defines are repeated; any
+      // other string is repository prose and stays out of the bank.
+      const known = (v: unknown): v is string => typeof v === "string" && /^(?:es\d+|esnext|commonjs|node\d*|nodenext|bundler|preserve)$/i.test(v);
+      if (known(co.target)) notes.push(`target ${co.target}`);
+      if (known(co.moduleResolution)) notes.push(`module resolution ${co.moduleResolution}`);
     }
     if (tool === "Prettier") {
       const raw = await text();

@@ -26,6 +26,29 @@ export function has(text: string, m: Marker): boolean {
   return true;
 }
 
+/** Every malformed fieldbook block in a text, one description each:
+ *  missing END or BEGIN, END before BEGIN, a duplicate of either. */
+export function problems(text: string): string[] {
+  const seen = new Map<string, string[]>();
+  for (const m of text.matchAll(/(?:<!--|#|\/\/) (BEGIN|END) fieldbook:([A-Za-z0-9:._-]+)/g)) {
+    const list = seen.get(m[2]!) ?? [];
+    list.push(m[1]!);
+    seen.set(m[2]!, list);
+  }
+  const out: string[] = [];
+  for (const [name, order] of seen) {
+    const begins = order.filter((x) => x === "BEGIN").length;
+    const ends = order.length - begins;
+    const block = `fieldbook:${name}`;
+    if (begins > 1) out.push(`duplicate BEGIN for ${block}`);
+    if (ends > 1) out.push(`duplicate END for ${block}`);
+    if (begins && !ends) out.push(`missing END for ${block}`);
+    if (ends && !begins) out.push(`missing BEGIN for ${block}`);
+    if (begins === 1 && ends === 1 && order[0] === "END") out.push(`END before BEGIN for ${block}`);
+  }
+  return out;
+}
+
 export function read(text: string, m: Marker): string | null {
   const re = new RegExp(`${esc(m.begin)}\\r?\\n([\\s\\S]*?)\\r?\\n?${esc(m.end)}`);
   const hit = re.exec(text);

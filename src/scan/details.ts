@@ -1,4 +1,5 @@
 import { basename, dirname, extname, posix, relative, sep } from "node:path";
+import { lstat } from "node:fs/promises";
 import { pythonProject } from "./manifests.ts";
 import { inline } from "../util/text.ts";
 
@@ -33,14 +34,33 @@ export type Details = {
  *  costs memory and regex time. Checked before the read, not after. */
 const MAX_BYTES = 600_000;
 
+// A hard link shares its content with a file that may live outside the
+// repository, and what is read here is copied into committed bank files.
 const text = async (path: string) => {
-  try { const f = Bun.file(path); return f.size > MAX_BYTES ? "" : await f.text(); } catch { return ""; }
+  try {
+    const info = await lstat(path);
+    return !info.isFile() || info.nlink > 1 || info.size > MAX_BYTES ? "" : await Bun.file(path).text();
+  } catch { return ""; }
 };
 const json = async (path: string) => JSON.parse(await text(path)) as Record<string, unknown>;
 
 function paragraph(markdown: string): string {
   return markdown.split(/\r?\n\s*\r?\n/).map((p) => p.replace(/^#+\s+.*$/gm, "").replace(/\s+/g, " ").trim())
     .find((p) => p && !p.startsWith("[") && !p.startsWith("<!--") && !p.startsWith("```")) ?? "";
+}
+
+/** A route bullet is a method (or "Next.js route") and one plain path.
+ *  Anything a framework accepts beyond that, spaces or prose included, is
+ *  a string from the repository presented as a fact, so it is dropped; the
+ *  value must also come through inline() unchanged, since NBSP and line
+ *  separators turn into spaces there. Next.js paths come from file names
+ *  and keep their [param] segments. */
+function plainRoute(value: string): boolean {
+  if (inline(value) !== value) return false;
+  const next = /^Next\.js route (\/.*)$/.exec(value);
+  if (next) return /^\/[A-Za-z0-9._~:/{}<>*[\]-]*$/.test(next[1]!);
+  const m = /^[A-Z]+ (\/.*)$/.exec(value);
+  return m !== null && /^\/[A-Za-z0-9._~:/{}<>*-]*$/.test(m[1]!);
 }
 
 function add(out: SourceFact[], value: string, source: string, inferred = false) {
@@ -211,7 +231,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
     for (const m of code.matchAll(/@(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"'\n]+)["']/g)) add(routes, `${m[1]!.toUpperCase()} ${m[2]}`, rel);
     for (const m of code.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\s*\(\s*["']([^"'\n]*)["']/g)) {
-      const path = springPrefix ? `${springPrefix}/${(m[2] || "").replace(/^\//, "")}`.replace(/\/$/, "") : (m[2] || "/");
+      const path = springPrefix ? `${springPrefix}/${(m[2] || "").replace(/^\//, "")}`.replace(/\/$/, "") : `/${(m[2] || "").replace(/^\//, "")}`;
       add(routes, `${m[1]!.toUpperCase().replace("MAPPING", "")} ${path}`, rel);
     }
     if (/\b(queue|worker|cron|schedule|job)\b/i.test(code)) add(jobs, rel, `${rel} keyword match`, true);
@@ -253,7 +273,7 @@ export async function scanDetails(root: string, files: string[]): Promise<Detail
     }
   }
   const migrations = [...migrationFiles].map(([tool, xs]) => ({ tool, count: xs.length, latest: xs.sort().at(-1)!, source: xs[0]! }));
-  return { project, entrypoints, structure, routes: mountRoutes(routes, routeMounts, rels).slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages, routeMounts };
+  return { project, entrypoints, structure, routes: mountRoutes(routes, routeMounts, rels).filter((r) => plainRoute(r.value)).slice(0, 40), models: models.slice(0, 20), jobs: jobs.slice(0, 20), services, env, testing, ci, infra, security: security.slice(0, 30), todos, migrations, schemas, featureFlags, packages, routeMounts };
 }
 
 export function erDiagram(models: Model[]): string {

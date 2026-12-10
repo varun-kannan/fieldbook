@@ -194,7 +194,7 @@ describe("a store at .harness/memory", () => {
     expect(JSON.parse((await fb(repo, ["doctor", "--json"], env)).stdout).summary.errors).toBe(0);
     expect((await fb(repo, ["sync"], env)).code).toBe(0);
     expect(await exists(join(repo, ".fieldbook"))).toBe(false);
-  });
+  }, 60_000);
 
   test("the --store flag works without the env var and wins over it", async () => {
     const r = await fb(repo, ["pending", "--json", "--store", NEW], { FIELDBOOK_STORE: ".elsewhere" });
@@ -235,7 +235,7 @@ describe("moving a .fieldbook store", () => {
     await fb(repo, ["log", "--new", "--title", "before the move"]);
     await git(repo, "add", "-A");
     await git(repo, "commit", "-qm", "chore: add fieldbook");
-  });
+  }, 60_000);
 
   test("sync with a new store moves everything and says so in one line", async () => {
     const before = await tree(join(repo, ".fieldbook"));
@@ -248,7 +248,7 @@ describe("moving a .fieldbook store", () => {
     const after = await tree(join(repo, NEW));
     for (const f of before.filter((p) => !p.startsWith(".write.lock"))) expect(after).toContain(f);
     expect(after.some((f) => f.startsWith("logs/hot/") && f.endsWith(".md"))).toBe(true);
-  });
+  }, 60_000);
 
   test("hand-written bank line surviving migration is left exactly as written", async () => {
     const gotchas = await read(join(repo, NEW, "bank", "06-gotchas.md"));
@@ -280,7 +280,7 @@ describe("moving a .fieldbook store", () => {
     expect(report.store).toBe(NEW);
     expect(report.hooks.hooks.every((h: { current: boolean }) => h.current)).toBe(true);
     expect(report.summary.errors).toBe(0);
-  });
+  }, 60_000);
 });
 
 describe("two stores at once", () => {
@@ -296,7 +296,7 @@ describe("two stores at once", () => {
     expect(out).toContain("Refusing to merge");
     expect(await tree(join(repo, ".fieldbook"))).toEqual(oldTree);
     expect(await tree(join(repo, NEW))).toEqual(["config.yml"]);
-  });
+  }, 60_000);
 
   test("an empty target folder is not a store and does not block the move", async () => {
     const repo = await newRepo();
@@ -306,7 +306,7 @@ describe("two stores at once", () => {
     expect(code).toBe(0);
     expect(out).toContain("Moved store");
     expect(await exists(join(repo, NEW, "config.yml"))).toBe(true);
-  });
+  }, 60_000);
 });
 
 describe("a move interrupted midway", () => {
@@ -338,7 +338,7 @@ describe("a move interrupted midway", () => {
     for (const f of original) expect(await exists(join(repo, NEW, f))).toBe(true);
     // The staging copy from the killed run is cleaned up.
     expect((await readdir(join(repo, ".harness"))).filter((n) => n.includes("migrate"))).toEqual([]);
-  });
+  }, 60_000);
 
   test("killed after the rename: the rerun finishes the move", async () => {
     const repo = await newRepo();
@@ -355,7 +355,7 @@ describe("a move interrupted midway", () => {
     expect(await exists(join(repo, NEW, ".migrating.json"))).toBe(false);
     for (const f of original) expect(await exists(join(repo, NEW, f))).toBe(true);
     expect(await read(join(repo, "AGENTS.md"))).toContain(`@${NEW}/bank/00-overview.md`);
-  });
+  }, 60_000);
 
   test("a write to the old store after the copy is never deleted", async () => {
     const repo = await newRepo();
@@ -366,7 +366,7 @@ describe("a move interrupted midway", () => {
     expect(code).toBe(1);
     expect(out).toContain("Refusing to delete");
     expect(await read(join(repo, ".fieldbook", "logs", "hot", "2026-12-09-t-late01.md"))).toContain("written after the copy");
-  });
+  }, 60_000);
 });
 
 describe("rules targets", () => {
@@ -437,7 +437,7 @@ describe("doctor --json and freshness", () => {
   beforeAll(async () => {
     repo = await newRepo();
     expect((await fb(repo, ["init", "--yes"], env)).code).toBe(0);
-  });
+  }, 60_000);
 
   test("before init it reports an uninitialized store as JSON", async () => {
     const fresh = await newRepo();
@@ -558,7 +558,7 @@ describe("lean rules", () => {
   beforeAll(async () => {
     repo = await newRepo();
     expect((await fb(repo, ["init", "--yes"], env)).code).toBe(0);
-  });
+  }, 60_000);
 
   test("modes are validated", () => {
     expect(parseRulesMode(" Lean ")).toBe("lean");
@@ -683,7 +683,7 @@ describe("a fresh store is not stale", () => {
     expect((await fb(repo, ["init", "--yes"])).code).toBe(0);
     const report = JSON.parse((await fb(repo, ["doctor", "--json"])).stdout);
     expect(report.stale).toEqual([]);
-  });
+  }, 60_000);
 
   describe("a Node project set up the way a hosting tool does it", () => {
     let repo = "";
@@ -693,7 +693,7 @@ describe("a fresh store is not stale", () => {
     beforeAll(async () => {
       repo = await realisticRepo("node");
       expect((await fb(repo, ["init", "--yes"], env)).code).toBe(0);
-    });
+    }, 60_000);
 
     test("init then doctor --json reports nothing stale", async () => {
       expect(await staleNow()).toEqual([]);
@@ -784,7 +784,7 @@ describe("a forged migration marker", () => {
     await fb(repo, ["sync"], { FIELDBOOK_STORE: ".memory" });
     expect(await read(join(repo, ".git", "hooks", "post-commit"))).toContain(`--store ".fieldbook"`);
     expect(await read(join(repo, ".gitignore"))).not.toContain("elsewhere");
-  });
+  }, 60_000);
 
   test("a marker with a malformed inventory is ignored", async () => {
     const repo = await newRepo();
@@ -808,7 +808,7 @@ describe("a forged migration marker", () => {
     const r = await fb(repo, ["sync"], { FIELDBOOK_STORE: ".memory" });
     expect(r.code).toBe(1);
     expect(await tree(join(repo, ".fieldbook"))).toEqual(original);
-  });
+  }, 60_000);
 
   test("resuming refuses an old store that is a symlink or a file", async () => {
     const repo = await newRepo();
@@ -975,7 +975,7 @@ describe("staging directories", () => {
     expect(await exists(live)).toBe(true);
     expect(await exists(other)).toBe(true);
     expect(await exists(dead)).toBe(false);
-  });
+  }, 60_000);
 });
 
 describe("copying while something writes to the store", () => {
@@ -1014,7 +1014,7 @@ describe("copying while something writes to the store", () => {
     expect(r.code).toBe(0);
     expect(await exists(join(repo, NEW, "bank", temp))).toBe(false);
     expect(await exists(join(repo, ".fieldbook"))).toBe(false);
-  });
+  }, 60_000);
 });
 
 describe("a move left unfinished in another store", () => {

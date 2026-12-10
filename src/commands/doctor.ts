@@ -3,7 +3,7 @@
  *  Every file-based tool needs this or support becomes hand-editing YAML
  *  over someone's shoulder. */
 import { relative, join } from "node:path";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { requireLayout, binPath, findRoot, storeLayout, layoutFor, validateStore, requestedStore, type Layout } from "../paths.ts";
 import { loadChecked } from "../config.ts";
 import * as entryMod from "../logs/entry.ts";
@@ -18,12 +18,43 @@ import * as scan from "../scan/index.ts";
 import * as sources from "../sources.ts";
 import { ensureGitignore } from "../store.ts";
 import { redact } from "../redact.ts";
-import { commitExists, hasCommits, git } from "../util/sh.ts";
-import { withLock } from "../util/fs.ts";
+import { commitExists, hasCommits, historyIncomplete } from "../util/sh.ts";
+import { foreignLocks, readInRepo, withLock } from "../util/fs.ts";
 import { heading, say, ok, warn, c, confirm, isTTY, closePrompt } from "../util/term.ts";
 import { inline } from "../util/text.ts";
 
 type Finding = { level: "error" | "warn" | "info"; msg: string; fix?: () => Promise<string> };
+
+/** Repairs that touch an entry. Each one runs after the prompt, which
+ *  can sit unanswered while a commit lands or someone edits the file, so
+ *  it reads the entry again (under the store lock the caller holds) and
+ *  changes only its own field. */
+export const repair = {
+  date: (path: string) => async (): Promise<string> => {
+    const fresh = await entryMod.read(path);
+    if (!fresh) return `left ${inline(path)} unchanged`;
+    if (fresh.date && !Number.isNaN(Date.parse(fresh.date))) return `${fresh.id} already has a date`;
+    fresh.date = new Date().toISOString();
+    await entryMod.write(fresh);
+    return `dated ${fresh.id}`;
+  },
+  redact: (path: string, entropyWarning: boolean) => async (): Promise<string> => {
+    const fresh = await entryMod.read(path);
+    if (!fresh) return `left ${inline(path)} unchanged`;
+    const r = redact(fresh.body, { entropyWarning });
+    if (!r.hits.length) return `${fresh.id} no longer needs redaction`;
+    fresh.body = r.text;
+    await entryMod.write(fresh);
+    return `redacted ${fresh.id}`;
+  },
+  unlink: (path: string, sha: string) => async (): Promise<string> => {
+    const fresh = await entryMod.read(path);
+    if (!fresh) return `left ${sha} unchanged`;
+    fresh.commits = fresh.commits.filter((s) => s !== sha);
+    await entryMod.write(fresh);
+    return `unlinked ${sha} from ${fresh.id}`;
+  },
+};
 
 /** Bumped when a field in `doctor --json` is renamed or removed. */
 export const JSON_SCHEMA = 1;
@@ -61,10 +92,28 @@ async function check(argv: string[]): Promise<number> {
   }
   const { cfg, error: configError } = await loadChecked(layout);
   const sel = await rules.select(layout.root, { saved: cfg.rules.requested, savedMode: cfg.rules.mode });
-  const reinject = async (what: string) => { await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode); return what; };
+  // A target the injector skipped (a link on the way, a broken block) was
+  // not restored, and saying so would hide why it is still missing.
+  const reinject = async (file: string, what: string) => {
+    const result = (await rules.inject(layout.root, sel.targets, layout.storePath, sel.agents, sel.mode)).find((r) => r.file === file);
+    if (result?.action === "skipped") throw new Error(`${file} was skipped: ${result.note ?? "not writable"}`);
+    return what;
+  };
   const findings: Finding[] = [];
+  const blockProblems = (file: string, text: string) => {
+    for (const problem of blocks.problems(text)) findings.push({ level: "error", msg: `${file} has a malformed managed block: ${problem}. Fix the markers by hand; sync leaves this file alone until then.` });
+  };
 
   if (!json) heading("fieldbook doctor");
+
+  // --- lock files ------------------------------------------------
+  for (const path of await foreignLocks(layout.store)) {
+    const rel = relative(layout.root, path);
+    findings.push({
+      level: "warn", msg: `${rel} is not a regular file, so no fieldbook process holds it; it probably arrived with a commit. Remove it and stop committing it.`,
+      fix: async () => { await rm(path, { recursive: true, force: true }); return `removed ${rel}`; },
+    });
+  }
 
   // --- config ----------------------------------------------------
   if (configError) findings.push({ level: "error", msg: `${configError} Commands use the defaults until it is fixed; sync will not rewrite it and prune will not run.` });
@@ -75,9 +124,7 @@ async function check(argv: string[]): Promise<number> {
     const p = join(layout.bank, f);
     if (!(await Bun.file(p).exists())) { findings.push({ level: "error", msg: `Missing bank file ${f}. Run \`fieldbook sync\`.` }); continue; }
     const text = await Bun.file(p).text();
-    const begins = text.match(/BEGIN fieldbook:/g)?.length ?? 0;
-    const ends = text.match(/END fieldbook:/g)?.length ?? 0;
-    if (begins !== ends) findings.push({ level: "error", msg: `${f} has malformed fieldbook managed blocks.` });
+    blockProblems(f, text);
     const todos = text.split("<!-- TODO:enrich -->").length - 1;
     if (todos) findings.push({ level: "info", msg: `${f} has ${todos} section${todos === 1 ? "" : "s"} still needing narrative.` });
   }
@@ -96,8 +143,7 @@ async function check(argv: string[]): Promise<number> {
   } catch { /* absent hot directory has no entries */ }
   const entries = await entryMod.listHot(layout);
   const hasHistory = await hasCommits();
-  const incomplete = (await git("-C", layout.root, "rev-parse", "--is-shallow-repository")) === "true"
-    || Boolean(await git("-C", layout.root, "config", "--get-regexp", "^remote\\..*\\.promisor$"));
+  const incomplete = await historyIncomplete(layout.root);
   let orphans = 0;
   for (const e of entries) {
     const rel = relative(layout.root, e.path);
@@ -108,7 +154,7 @@ async function check(argv: string[]): Promise<number> {
     if (!e.date || Number.isNaN(Date.parse(e.date))) {
       findings.push({
         level: "warn", msg: `${rel} has no usable date, so it will never expire.`,
-        fix: async () => { e.date = new Date().toISOString(); await entryMod.write(e); return `dated ${e.id}`; },
+        fix: repair.date(e.path),
       });
     }
     if (hasHistory) {
@@ -117,13 +163,7 @@ async function check(argv: string[]): Promise<number> {
           orphans += 1;
           findings.push({
             level: "warn", msg: `${rel} references ${sha}, which is not in this repository. A rebase or a force-push usually explains it.`,
-            ...(incomplete ? {} : { fix: async () => {
-              const fresh = await entryMod.read(e.path);
-              if (!fresh) return `left ${sha} unchanged`;
-              fresh.commits = fresh.commits.filter((s) => s !== sha);
-              await entryMod.write(fresh);
-              return `unlinked ${sha} from ${fresh.id}`;
-            } }),
+            ...(incomplete ? {} : { fix: repair.unlink(e.path, sha) }),
           });
         }
       }
@@ -135,7 +175,7 @@ async function check(argv: string[]): Promise<number> {
       if (r.hits.length) {
         findings.push({
           level: "error", msg: `${rel} contains ${r.hits.join(", ")}.`,
-          fix: async () => { e.body = r.text; await entryMod.write(e); return `redacted ${e.id}`; },
+          fix: repair.redact(e.path, cfg.redaction.entropy_warning),
         });
       }
       for (const s of r.suspicious.slice(0, 2)) {
@@ -163,19 +203,27 @@ async function check(argv: string[]): Promise<number> {
   // list exists to prevent.
   const agentsPath = join(layout.root, "AGENTS.md");
   if (sel.agents && !(await Bun.file(agentsPath).exists())) {
-    findings.push({ level: "error", msg: "AGENTS.md is missing. Agents have no rules to read.", fix: () => reinject("reinjected rules") });
+    findings.push({ level: "error", msg: "AGENTS.md is missing. Agents have no rules to read.", fix: () => reinject("AGENTS.md", "reinjected rules") });
   } else if (sel.agents) {
-    const text = await Bun.file(agentsPath).text();
-    if (!blocks.has(text, blocks.markers("rules", "html"))) {
-      findings.push({ level: "warn", msg: "AGENTS.md exists but has no fieldbook block. Someone removed the markers.", fix: () => reinject("reinjected rules") });
+    // null means a link, a hard link or not a regular file: nothing safe to read.
+    const text = await readInRepo(layout.root, agentsPath);
+    if (text !== null && blocks.problems(text).length) blockProblems("AGENTS.md", text);
+    else if (text !== null && !blocks.has(text, blocks.markers("rules", "html"))) {
+      findings.push({ level: "warn", msg: "AGENTS.md exists but has no fieldbook block. Someone removed the markers.", fix: () => reinject("AGENTS.md", "reinjected rules") });
     }
   }
   const missingTargets: string[] = [];
-  for (const target of cfg.rules.targets) {
+  for (const target of new Set([...cfg.rules.targets, ...sel.targets.map((t) => t.file)])) {
+    if (target === "AGENTS.md") continue;
     const p = join(layout.root, target);
-    if (await Bun.file(p).exists()) continue;
+    if (await Bun.file(p).exists()) {
+      const text = await readInRepo(layout.root, p);
+      if (text !== null) blockProblems(target, text);
+      continue;
+    }
+    if (!cfg.rules.targets.includes(target)) continue;
     missingTargets.push(target);
-    findings.push({ level: "warn", msg: `Configured rules target ${target} is missing.`, fix: () => reinject(`restored ${target}`) });
+    findings.push({ level: "warn", msg: `Configured rules target ${target} is missing.`, fix: () => reinject(target, `restored ${target}`) });
   }
 
   // --- hooks -----------------------------------------------------
@@ -187,6 +235,17 @@ async function check(argv: string[]): Promise<number> {
   }
   const hookState = await hooks.state(layout.root);
   for (const hook of hookState) {
+    if (hook.problem === "legacy") {
+      findings.push({
+        level: "error", msg: `${hook.hook} is a non-shell hook that an earlier fieldbook wrapped in shell syntax, so it fails on every commit. The repair restores the original as ${hook.hook}${hooks.ORIGINAL} and calls it.`,
+        fix: async () => { await hooks.install(layout.root, layout.storePath); return `restored the original ${hook.hook}`; },
+      });
+      continue;
+    }
+    if (hook.problem === "non-shell") {
+      findings.push({ level: "error", msg: `${hook.hook} is a non-shell hook with a fieldbook shell block in it, which its interpreter cannot run. Remove the block by hand, then run \`fieldbook init\`.` });
+      continue;
+    }
     if (!hook.installed) {
       findings.push({
         level: "warn",

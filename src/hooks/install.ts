@@ -96,6 +96,14 @@ export async function gitDirReason(root: string): Promise<string | null> {
     const back = utf8(await Bun.file(join(gitDir, "gitdir")).arrayBuffer().catch(() => new ArrayBuffer(0)))?.trim();
     return back && (await real(resolve(gitDir, back))) === (await real(dotGit)) ? null : FOREIGN_GITDIR_REASON;
   }
+  // A `.git` directory holding a commondir file makes git treat this tree
+  // as a linked worktree of whatever repository commondir names, with no
+  // back-pointer to check, so the hooks path lands in that repository.
+  if (!info.isFile()) {
+    if (await lstatOrNull(join(gitDir, "commondir"))) return FOREIGN_GITDIR_REASON;
+    const common = await git("-C", root, "rev-parse", "--git-common-dir");
+    if (common && (await real(resolve(root, common))) !== gitDir) return FOREIGN_GITDIR_REASON;
+  }
   const config = join(gitDir, "config");
   const worktree = await git("config", "--file", config, "--get", "core.worktree");
   if (worktree) return (await real(resolve(gitDir, worktree))) === top ? null : FOREIGN_GITDIR_REASON;

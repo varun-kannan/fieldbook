@@ -9,6 +9,8 @@ import { currentBranch, git } from "../util/sh.ts";
 import { heading, ok, say, table, c, warn } from "../util/term.ts";
 import { withLock } from "../util/fs.ts";
 import { inline } from "../util/text.ts";
+import { load } from "../config.ts";
+import { redact } from "../redact.ts";
 
 export async function log(argv: string[]): Promise<number> {
   const layout = await requireLayout();
@@ -42,12 +44,14 @@ export async function log(argv: string[]): Promise<number> {
   }
 
   const branch = await currentBranch();
-  const author = (await git("config", "user.name")) || process.env.USER || "";
+  const redactOn = (await load(layout)).redaction.enabled;
+  const safe = (value: string) => (redactOn ? redact(value, { entropyWarning: false }).text : value);
+  const author = safe((await git("config", "user.name")) || process.env.USER || "");
   const id = entryMod.newId();
   const e: entryMod.Entry = {
     ...entryMod.blank(id),
     path: join(layout.hot, entryMod.fileNameFor(id)),
-    title, branch, author,
+    title: safe(title), branch, author,
     durable,
     body: entryMod.TEMPLATE,
   };

@@ -47,6 +47,13 @@ export const repair = {
     await entryMod.write(fresh);
     return `redacted ${fresh.id}`;
   },
+  redactFront: (path: string) => async (): Promise<string> => {
+    const fresh = await entryMod.read(path);
+    if (!fresh) return `left ${inline(path)} unchanged`;
+    if (!redactFront(fresh).length) return `${fresh.id} frontmatter no longer needs redaction`;
+    await entryMod.write(fresh);
+    return `redacted the frontmatter of ${fresh.id}`;
+  },
   unlink: (path: string, sha: string) => async (): Promise<string> => {
     const fresh = await entryMod.read(path);
     if (!fresh) return `left ${sha} unchanged`;
@@ -55,6 +62,32 @@ export const repair = {
     return `unlinked ${sha} from ${fresh.id}`;
   },
 };
+
+/** Redacts an entry's frontmatter strings in place and returns the
+ *  pattern names it hit. Titles and unknown keys are typed by people, and
+ *  an entry written by an older release or by hand never went through
+ *  the redactor. */
+export function redactFront(e: entryMod.Entry): string[] {
+  const hits = new Set<string>();
+  const clean = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      const r = redact(value, { entropyWarning: false });
+      for (const hit of r.hits) hits.add(hit);
+      return r.text;
+    }
+    if (Array.isArray(value)) return value.map(clean);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)]));
+    return value;
+  };
+  e.title = clean(e.title) as string;
+  e.branch = clean(e.branch) as string;
+  e.author = clean(e.author) as string;
+  e.promoted_to = clean(e.promoted_to) as string;
+  e.tags = clean(e.tags) as string[];
+  e.files = clean(e.files) as string[];
+  if (e.extra) e.extra = clean(e.extra) as fm.Front;
+  return [...hits];
+}
 
 /** Bumped when a field in `doctor --json` is renamed or removed. */
 export const JSON_SCHEMA = 1;
@@ -185,6 +218,13 @@ async function check(argv: string[]): Promise<number> {
         findings.push({
           level: "error", msg: `${rel} contains ${r.hits.join(", ")}.`,
           fix: repair.redact(e.path, cfg.redaction.entropy_warning),
+        });
+      }
+      const frontHits = redactFront(structuredClone(e));
+      if (frontHits.length) {
+        findings.push({
+          level: "error", msg: `${rel} frontmatter contains ${frontHits.join(", ")}.`,
+          fix: repair.redactFront(e.path),
         });
       }
       for (const s of r.suspicious.slice(0, 2)) {
